@@ -40,6 +40,18 @@ function bedStatus(b:Parameters<typeof boardState>[0],reserved:boolean):{text:st
 const CLEAN_STEP:Record<string,[string,string]>={queued:['accept','Temizliği üstlen'],accepted:['start','Temizliğe başla'],active:['complete','Temizlik tamamlandı']};
 export default function Coordination({initialTab='beds',title='HBYS ve operasyon koordinasyonu',cleaningOnly=false}:{initialTab?:string;title?:string;cleaningOnly?:boolean}){
  const [data,setData]=useState<Snapshot|null>(null),[err,setErr]=useState(''),[busy,setBusy]=useState(false),[tab,setTab]=useState(initialTab),[filter,setFilter]=useState('all'),[updated,setUpdated]=useState<number|null>(null),[stale,setStale]=useState(false),[bed,setBed]=useState('YTK-SIM-001'),[mode,setMode]=useState(''),[urgency,setUrgency]=useState('planli'),[isolation,setIsolation]=useState(false),[delayReason,setDelayReason]=useState(''),[target,setTarget]=useState('YTK-SIM-002'),[patient,setPatient]=useState('HST-SIM-001'),[receiver,setReceiver]=useState('PRS-SIM-004'),[verified,setVerified]=useState(false),[handoff,setHandoff]=useState(false),[dutyEmail,setDutyEmail]=useState(''),[dutyUnit,setDutyUnit]=useState('CTM'),[handoffTo,setHandoffTo]=useState('');const [view,setView]=useState<'board'|'list'>('board');
+ useEffect(()=>{
+  const syncHash=()=>{
+   const h=window.location.hash.replace(/^#/,'').toLowerCase();
+   if(h==='tasima'||h==='jobs')setTab('jobs');
+   else if(h==='devir'||h==='duty')setTab('duty');
+   else if(h==='entegrasyon'||h==='bridge')setTab('bridge');
+   else if(h==='yatak'||h==='beds')setTab('beds');
+  };
+  syncHash();
+  window.addEventListener('hashchange',syncHash);
+  return()=>window.removeEventListener('hashchange',syncHash);
+ },[]);
  const [tick,setTick]=useState(()=>Date.now());useEffect(()=>{const t=setInterval(()=>setTick(Date.now()),30000);return()=>clearInterval(t);},[]);
  const now=data?.serverNow&&updated?data.serverNow+(tick-updated):tick;
  const load=()=>api().then(d=>{setData(d);setUpdated(Date.now());setStale(false);setErr('');}).catch(e=>{setStale(true);setErr(String(e.message));});

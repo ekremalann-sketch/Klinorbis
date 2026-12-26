@@ -579,3 +579,112 @@ export const serviceRequests = sqliteTable("service_requests", {
   doneAt: integer("done_at", { mode: "timestamp_ms" }),
   confirmedAt: integer("confirmed_at", { mode: "timestamp_ms" }),
 }, (table) => [index("service_requests_requester").on(table.requesterEmail, table.status), index("service_requests_unit").on(table.unitCode, table.status)]);
+
+// Kurumsal çağrı & süreç izleme zinciri: bağlantı noktası, alan kişi, veren kişi, kabul eden ve aktarım adımları.
+export const processChains = sqliteTable("process_chains", {
+  reference: text("reference").primaryKey(),
+  sourceChannel: text("source_channel").notNull(),
+  callerRef: text("caller_ref").notNull(),
+  requestTypeCode: text("request_type_code").notNull(),
+  title: text("title").notNull(),
+  location: text("location"),
+  intakeActor: text("intake_actor").notNull(),
+  currentUnitCode: text("current_unit_code").notNull(),
+  currentOwner: text("current_owner"),
+  status: text("status").notNull().default("acik"),
+  slaDueAt: integer("sla_due_at", { mode: "timestamp_ms" }),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+  closedAt: integer("closed_at", { mode: "timestamp_ms" }),
+}, (table) => [
+  index("process_chains_unit_status").on(table.currentUnitCode, table.status),
+  index("process_chains_intake_actor").on(table.intakeActor, table.status),
+  index("process_chains_created").on(table.createdAt),
+]);
+
+export const processChainHops = sqliteTable("process_chain_hops", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  chainReference: text("chain_reference").notNull(),
+  hopIndex: integer("hop_index").notNull(),
+  action: text("action").notNull(),
+  fromUnitCode: text("from_unit_code"),
+  toUnitCode: text("to_unit_code"),
+  givenBy: text("given_by"),
+  receivedBy: text("received_by"),
+  decision: text("decision"),
+  reason: text("reason"),
+  durationSec: integer("duration_sec").notNull().default(0),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+}, (table) => [
+  uniqueIndex("process_chain_hops_chain_idx").on(table.chainReference, table.hopIndex),
+  index("process_chain_hops_chain_time").on(table.chainReference, table.createdAt),
+]);
+
+// SKS periyodik kontroller (medikal gaz, su klor, bina turu, jeneratör/UPS). Bağımsız doğrulama (SoD) zorunludur.
+export const sksPeriodicChecks = sqliteTable("sks_periodic_checks", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  reference: text("reference").notNull().unique(),
+  category: text("category").notNull(),
+  title: text("title").notNull(),
+  unitCode: text("unit_code").notNull(),
+  period: text("period").notNull(),
+  targetValue: text("target_value").notNull(),
+  measuredValue: text("measured_value").notNull(),
+  status: text("status").notNull(),
+  checkedBy: text("checked_by").notNull(),
+  dueAt: integer("due_at", { mode: "timestamp_ms" }),
+  verifiedBy: text("verified_by"),
+  verifiedAt: integer("verified_at", { mode: "timestamp_ms" }),
+  decisionReason: text("decision_reason"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+}, (table) => [index("sks_periodic_checks_unit").on(table.unitCode, table.status)]);
+
+// Tıbbi atık geçici depolama takibi (normal 48 saat, ≤4°C soğuk depoda 168 saat).
+export const medicalWasteLogs = sqliteTable("medical_waste_logs", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  reference: text("reference").notNull().unique(),
+  unitCode: text("unit_code").notNull(),
+  bagTag: text("bag_tag").notNull(),
+  weightKg: text("weight_kg").notNull(),
+  storageTempC: text("storage_temp_c").notNull(),
+  storedAt: integer("stored_at", { mode: "timestamp_ms" }).notNull(),
+  maxHours: integer("max_hours").notNull(),
+  carrierManifest: text("carrier_manifest"),
+  status: text("status").notNull().default("depoda"),
+  recordedBy: text("recorded_by").notNull(),
+  handedOverBy: text("handed_over_by"),
+  handedOverAt: integer("handed_over_at", { mode: "timestamp_ms" }),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+}, (table) => [index("medical_waste_logs_unit_status").on(table.unitCode, table.status)]);
+
+// Kalite dokümanları: yazar ile onaylayan aynı kişi olamaz (SoD).
+export const qualityDocuments = sqliteTable("quality_documents", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  docCode: text("doc_code").notNull().unique(),
+  title: text("title").notNull(),
+  unitCode: text("unit_code").notNull(),
+  version: text("version").notNull().default("1.0"),
+  status: text("status").notNull().default("taslak"),
+  authorEmail: text("author_email").notNull(),
+  approvedBy: text("approved_by"),
+  decisionReason: text("decision_reason"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+}, (table) => [index("quality_documents_unit_status").on(table.unitCode, table.status)]);
+
+// Olay bildirimi, şikâyet, HAP tatbikatı ve malzeme talebi kayıtları.
+export const qualityIncidents = sqliteTable("quality_incidents", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  reference: text("reference").notNull().unique(),
+  kind: text("kind").notNull(),
+  unitCode: text("unit_code").notNull(),
+  summary: text("summary").notNull(),
+  status: text("status").notNull().default("acik"),
+  reporterEmail: text("reporter_email").notNull(),
+  ownerUnit: text("owner_unit").notNull(),
+  assignedTo: text("assigned_to"),
+  decisionReason: text("decision_reason"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+}, (table) => [index("quality_incidents_unit_status").on(table.ownerUnit, table.status)]);
+

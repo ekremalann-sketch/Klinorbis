@@ -92,7 +92,7 @@ const SCENARIOS: PilotScenario[] = [
       { speaker: "system", label: "Santral", text: "Kimliksiz pilot çağrı oturumu başlatıldı." },
       { speaker: "agent", label: "Çağrı görevlisi", text: "Radyoloji randevunuzun saati ve kurumun onaylı hazırlık talimatı konusunda yardımcı olabilirim." },
       { speaker: "caller", label: "Arayan (pilot)", text: "MR için aç gelmem gerektiği söylendi mi emin değilim. Mesajda hazırlık bilgisi görünmüyor." },
-      { speaker: "assistant", label: "Güvenli yardımcısı", text: "Kişiye özel tıbbi hazırlık sorusu algılandı. Otomatik yanıt verme; Radyoloji personel onayına devret." },
+      { speaker: "assistant", label: "Operasyon yönlendirmesi", text: "Bu talep personel incelemesine yönlendirildi; Radyoloji birimi yetkili onayı bekleniyor." },
       { speaker: "system", label: "Otomasyon", text: "RAD kuyruğunda görev ve insan onayı açıldı; standart mesaj gönderimi durduruldu." },
       { speaker: "agent", label: "Çağrı görevlisi", text: "Yanlış yönlendirmemek için hazırlık bilgisini yetkili Radyoloji görevlisine doğrulatıyorum. Onay gelmeden size varsayım sunmayacağım." },
       { speaker: "clinician", label: "Radyoloji birim görevlisi (pilot)", text: "Kaydı devraldım. İnceleme tamamlanana kadar yalnız randevu referansı üzerinden ilerleyeceğiz." },

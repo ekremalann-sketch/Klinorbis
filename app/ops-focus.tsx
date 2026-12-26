@@ -1,6 +1,6 @@
 "use client";
 // "Operasyon": operasyon yöneticisinin ilk bakışı — yalnız müdahale gerektirenler. Ayrıntılı pano istenince açılır.
-// Entegrasyon ve sistem ayarları burada yer almaz (Diğer ekranlar altında).
+import Link from "next/link";
 import { StaleBanner, StateBox, useLive } from "./work-ui";
 
 type Item = { reference: string; kind: "engel" | "yukselme" | "yardim" | "sahipsiz"; title: string; unitName: string; location: string | null; reason: string; lateMinutes: number; owner: string; next: string; link: string };
@@ -25,6 +25,12 @@ export function OpsFocus({ showDetail, detailOpen }: { showDetail: () => void; d
         </div>
         <button type="button" className="wk-secondary" aria-expanded={detailOpen} onClick={showDetail}>{detailOpen ? "Ayrıntılı panoyu gizle" : "Ayrıntılı panoyu göster"}</button>
       </div>
+      <nav className="wk-summary" aria-label="Kurumsal modüller">
+        <Link href="/izleme"><b>Süreç İzleme</b><span>Çağrı → birim zinciri</span></Link>
+        <Link href="/sks-kalite"><b>SKS &amp; Kalite</b><span>Kontrol, atık, doküman</span></Link>
+        <Link href="/varliklar"><b>Varlık &amp; Zimmet</b><span>Cihaz ve bakım</span></Link>
+        <Link href="/kodlar"><b>Renkli Kodlar</b><span>SKS KAD kayıtları</span></Link>
+      </nav>
       <StaleBanner live={live} />
       <StateBox live={live}>
         {d && <>

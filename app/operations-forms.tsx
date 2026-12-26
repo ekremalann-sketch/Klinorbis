@@ -81,7 +81,7 @@ export function FhirValidator() {
     const r = await fetch("/api/integrations/fhir", { cache: "no-store" });
     const d = await r.json() as { sample?: unknown; error?: string };
     if (!r.ok) { setMessage(d.error || "Örnek alınamadı."); return; }
-    setText(JSON.stringify(d.sample, null, 2)); setReport(null); setMessage("Örnek veriyle doldurndi.");
+    setText(JSON.stringify(d.sample, null, 2)); setReport(null); setMessage("Örnek veriyle dolduruldu.");
   }
   async function run() {
     setBusy(true); setMessage("");

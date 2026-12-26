@@ -1008,20 +1008,23 @@ export default function Dashboard({
 
   async function decideApproval(
     reference: string,
-    decision: "approve" | "reject",
+    decision: "approve" | "reject" | "transfer",
+    options?: { note?: string; targetUnitCode?: string },
   ) {
     setBusy(`${reference}:${decision}`);
     try {
       const data = await secureMutation<ApprovalDecisionResponse>(
         "/api/approvals",
-        { reference, decision },
+        { reference, decision, note: options?.note, targetUnitCode: options?.targetUnitCode },
       );
       const isCall = Boolean(data.approval.callReference);
       setReceipt({
         title:
           decision === "approve"
             ? "İnsan onayı verildi"
-            : "Onay reddedildi ve insan incelemesine bırakıldı",
+            : decision === "transfer"
+              ? "Onay bir sonraki birime aktarıldı"
+              : "Onay reddedildi ve insan incelemesine bırakıldı",
         detail: `${reference} · ${unitName(snapshot!, data.approval.unitCode)} · ${data.relatedReference}`,
         path: isCall
           ? `/calls/${data.relatedReference}`
@@ -1206,6 +1209,13 @@ export default function Dashboard({
               ))}
             </details>
           )}
+          <div className="nav-modules" aria-label="Kurumsal modüller">
+            <p>KURUMSAL MODÜLLER</p>
+            <Link className="nav-link" href="/izleme">Süreç İzleme</Link>
+            <Link className="nav-link" href="/sks-kalite">SKS &amp; Kalite</Link>
+            <Link className="nav-link" href="/varliklar">Varlık &amp; Zimmet</Link>
+            <Link className="nav-link" href="/kodlar">Renkli Kodlar</Link>
+          </div>
         </nav>
         <div className="system">
           <span className={`pulse ${error ? "off" : ""}`} />
@@ -2200,7 +2210,7 @@ function ApprovalWorkspace({
   busy,
 }: {
   snapshot: Snapshot;
-  decide: (reference: string, decision: "approve" | "reject") => void;
+  decide: (reference: string, decision: "approve" | "reject" | "transfer", options?: { note?: string; targetUnitCode?: string }) => void;
   openTicket: (reference: string) => void;
   openCall: (reference: string) => void;
   busy: string;
@@ -2209,6 +2219,8 @@ function ApprovalWorkspace({
     (approval) => approval.status === "pending",
   );
   const [confirmReject, setConfirmReject] = useState("");
+  const [rejectNotes, setRejectNotes] = useState<Record<string, string>>({});
+  const [transferUnits, setTransferUnits] = useState<Record<string, string>>({});
   // Sunucu da aynı kuralı uygular; burada yalnız yetkisiz rolde düğmeler gizlenir.
   const canDecide = ["operations_manager", "unit_manager", "clinician"].includes(
     snapshot.identity.role,
@@ -2273,8 +2285,24 @@ function ApprovalWorkspace({
               <>
                 {confirmReject === approval.reference ? (
                   <span className="inline-confirm" role="group" aria-label="Reddetme onayı">
-                    <span>Bu onay reddedilsin mi?</span>
-                    <button className="danger" disabled={Boolean(busy)} onClick={() => { setConfirmReject(""); decide(approval.reference, "reject"); }}>Evet, reddet</button>
+                    <input
+                      type="text"
+                      aria-label="Ret gerekçesi"
+                      placeholder="Ret gerekçesi yazın"
+                      value={rejectNotes[approval.reference] ?? ""}
+                      onChange={(e) => setRejectNotes((p) => ({ ...p, [approval.reference]: e.target.value }))}
+                    />
+                    <button
+                      className="danger"
+                      disabled={Boolean(busy) || (rejectNotes[approval.reference] ?? "").trim().length < 2}
+                      onClick={() => {
+                        const note = (rejectNotes[approval.reference] ?? "").trim();
+                        setConfirmReject("");
+                        decide(approval.reference, "reject", { note });
+                      }}
+                    >
+                      Evet, reddet
+                    </button>
                     <button type="button" className="secondary" onClick={() => setConfirmReject("")}>Vazgeç</button>
                   </span>
                 ) : (
@@ -2283,6 +2311,35 @@ function ApprovalWorkspace({
                     onClick={() => setConfirmReject(approval.reference)}
                   >
                     Reddet
+                  </button>
+                )}
+                <select
+                  aria-label="Sonraki birime aktar"
+                  value={transferUnits[approval.reference] ?? ""}
+                  onChange={(e) => setTransferUnits((p) => ({ ...p, [approval.reference]: e.target.value }))}
+                >
+                  <option value="">Sonraki birime aktar…</option>
+                  {snapshot.units
+                    .filter((u) => u.code !== approval.unitCode)
+                    .map((u) => (
+                      <option key={u.code} value={u.code}>
+                        {u.name} ({u.code})
+                      </option>
+                    ))}
+                </select>
+                {transferUnits[approval.reference] && (
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={Boolean(busy)}
+                    onClick={() =>
+                      decide(approval.reference, "transfer", {
+                        targetUnitCode: transferUnits[approval.reference],
+                        note: rejectNotes[approval.reference]?.trim() || "Bir sonraki birime aktarıldı.",
+                      })
+                    }
+                  >
+                    Aktar
                   </button>
                 )}
                 <button

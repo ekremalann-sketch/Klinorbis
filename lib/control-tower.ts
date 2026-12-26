@@ -69,7 +69,7 @@ const SHIFT_SEED = [
 const REPORT_SEED = [
   ["RPT-NETWORK", "NETWORK_SUMMARY", "Hastane ağı operasyon özeti", "network", null, null, "Operasyon Yöneticisi", "Her 20 saniye · pilot", "dashboard+csv"],
   ["RPT-CAPACITY", "CAPACITY", "Kapasite, yatak ve kaynak uygunluğu", "network", null, "YTK", "Yatak Yönetim Koordinatörü", "Her 20 saniye · pilot", "dashboard+csv"],
-  ["RPT-TRANSFER", "TRANSFER", "Sevk ve otomatik karar sonuçları", "network", null, "TRF", "Transfer Merkezi Koordinatörü", "Her 20 saniye · pilot", "dashboard+csv"],
+  ["RPT-TRANSFER", "TRANSFER", "Sevk ve yetkili karar sonuçları", "network", null, "TRF", "Transfer Merkezi Koordinatörü", "Her 20 saniye · pilot", "dashboard+csv"],
   ["RPT-DISCHARGE", "DISCHARGE", "Taburculuk tahmini ve darboğazlar", "network", null, "TBR", "Taburculuk Koordinasyon Rolü", "Her 20 saniye · pilot", "dashboard+csv"],
   ["RPT-SHIFT", "SHIFT", "Vardiya, devir ve birim kapsaması", "network", null, null, "Operasyon Yöneticisi", "Her 20 saniye · pilot", "dashboard+csv"],
   ["RPT-AUTOMATION", "AUTOMATION", "Otomasyon, retry ve karantina", "network", null, null, "Bilgi Teknolojileri", "Her 20 saniye · pilot", "dashboard+csv"],
@@ -483,7 +483,7 @@ function statusLabel(status: string) {
 
 function controlRule(index: number) {
   return [
-    "Kurum sistemi → sevk talebi", "Talep → kapasite matrisi", "Kapasite + vardiya + blokaj → otomatik karar",
+    "Kurum sistemi → sevk talebi", "Talep → kapasite matrisi", "Kapasite + vardiya + blokaj → insan onayı için özet",
     "Karar → kabul veya alternatif kampüs", "Kabul → transport ve varış penceresi", "Plan → sevk başlangıcı",
     "Sevk → kapalı döngü izleme", "Devir → kaynak ve görev kapanışı", "Sonuç → rapor metrikleri", "Döngü → sonraki sistem olayı",
   ][index] || "Kapasite otomasyon adımı";

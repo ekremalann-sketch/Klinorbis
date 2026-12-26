@@ -12,6 +12,7 @@ import {
 import { redactPII } from "../../../lib/privacy";
 import { absenceDecisionStatements } from "../../../lib/patient-access-store";
 import { appendAudit } from "../../../lib/audit";
+import { unitExists } from "../../../lib/unit-directory";
 import {
   assertBrowserMutation,
   assertJsonRequest,
@@ -38,10 +39,11 @@ export async function POST(request: Request) {
       reference?: unknown;
       decision?: unknown;
       note?: unknown;
+      targetUnitCode?: unknown;
     };
     if (
       typeof body.reference !== "string" ||
-      (body.decision !== "approve" && body.decision !== "reject")
+      (body.decision !== "approve" && body.decision !== "reject" && body.decision !== "transfer")
     ) {
       return Response.json(
         { error: "Geçersiz onay kararı.", code: "INVALID_DECISION" },
@@ -52,7 +54,9 @@ export async function POST(request: Request) {
       ? redactPII(cleanText(body.note, "Karar notu", 2, 500)).maskedText
       : body.decision === "approve"
         ? "Yetkili insan onayı verildi."
-        : "Yetkili insan onayı reddedildi.";
+        : body.decision === "transfer"
+          ? "Onay bir sonraki birime aktarıldı."
+          : "Yetkili insan onayı reddedildi.";
     const db = getDb();
     const [approval] = await db
       .select()
@@ -76,6 +80,56 @@ export async function POST(request: Request) {
         },
         { status: 409 },
       );
+
+    if (body.decision === "transfer") {
+      const targetUnitCode = typeof body.targetUnitCode === "string" ? body.targetUnitCode.trim().toUpperCase() : "";
+      if (!targetUnitCode || !unitExists(targetUnitCode) || targetUnitCode === approval.unitCode) {
+        return Response.json({ error: "Aktarım için farklı ve geçerli bir hedef birim seçin.", code: "INVALID_UNIT" }, { status: 400 });
+      }
+      const now = new Date();
+      const relatedReference = approval.ticketReference || approval.callReference || approval.reference;
+      const approvalClaim = db
+        .update(approvals)
+        .set({ unitCode: targetUnitCode, decisionNote: note })
+        .where(and(eq(approvals.reference, approval.reference), eq(approvals.status, "pending")))
+        .returning({ reference: approvals.reference });
+      const [claimed] = (
+        approval.ticketReference
+          ? await db.batch([
+              approvalClaim,
+              db.update(tickets).set({ previousUnitCode: approval.unitCode, unitCode: targetUnitCode, updatedAt: now }).where(eq(tickets.reference, approval.ticketReference)),
+              db.update(operationalTasks).set({ unitCode: targetUnitCode, updatedAt: now }).where(eq(operationalTasks.ticketReference, approval.ticketReference)),
+              db.insert(ticketEvents).values({
+                ticketReference: approval.ticketReference,
+                eventType: "approval_transferred",
+                actor: actor.email,
+                fromUnitCode: approval.unitCode,
+                toUnitCode: targetUnitCode,
+                detail: `Onay ${targetUnitCode} birimine aktarıldı. ${note}`,
+                createdAt: now,
+              }),
+            ])
+          : [await approvalClaim]
+      ) as [unknown[]];
+      if (!claimed.length) throw new SecurityError(409, "Onay başka bir işlemle değişti.", "ALREADY_DECIDED");
+      await db.insert(automationEvents).values({
+        ticketReference: relatedReference,
+        rule: "İnsan onayı · transfer",
+        outcome: `${approval.unitCode} → ${targetUnitCode}: ${note}`,
+        unitCode: targetUnitCode,
+        eventType: "approval_transfer",
+        actor: actor.email,
+      });
+      await appendAudit(db, {
+        actor: actor.email,
+        action: "approval.transfer",
+        resource: approval.reference,
+        detail: `${relatedReference}; from:${approval.unitCode}; to:${targetUnitCode}`,
+      });
+      const [updated] = await db.select().from(approvals).where(eq(approvals.reference, approval.reference)).limit(1);
+      return Response.json({ approval: updated, relatedReference });
+    }
+
     // Hekim yokluğu planı: bildiren kişi, rolü ne olursa olsun, kendi planını onaylayamaz.
     const absenceReference = approval.approvalType === "absence_reschedule" ? approval.reference.replace(/^ONAY-/, "") : null;
     if (absenceReference) {

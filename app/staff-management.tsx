@@ -195,7 +195,7 @@ function StaffAdmin({ data, busy, run, unitName }: { data: StaffData; busy: bool
 
   return (
     <section className="panel sm-panel" aria-labelledby="sm-admin">
-      <div className="panel-head"><div><h3 id="sm-admin">Personel ekle ve yetkilendir</h3><p>Parola yok: kişi Sites&apos;a kendi hesabıyla girer; burada yalnız rolü ve birimleri belirlenir. Siteye erişim ayrıca Sites paylaşım ayarından verilmelidir.</p></div></div>
+      <div className="panel-head"><div><h3 id="sm-admin">Personel ekle ve yetkilendir</h3><p>Parola yok: kişi kurumsal hesabı ile oturum açar; burada yalnız rolü ve birimleri belirlenir. Uygulama erişimi kurum yöneticisi tarafından yetkilendirilir.</p></div></div>
       <form className="sm-form" onSubmit={submit}>
         <label>İş e-postası<Req /><input type="email" required value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} autoComplete="off" /></label>
         <label>Görünen ad / ekip etiketi<Req /><input required minLength={2} maxLength={80} value={form.displayLabel} onChange={(e) => setForm({ ...form, displayLabel: e.target.value })} /></label>
