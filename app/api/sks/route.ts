@@ -58,32 +58,22 @@ export async function POST(request: Request) {
     const action = typeof body.action === "string" ? body.action : "";
     const db = getDb();
 
-    if (action === "create-check") {
-      return Response.json(await createSksCheck(db, actor, body), { status: 201 });
-    }
-    if (action === "verify-check") {
-      return Response.json(await verifySksCheck(db, actor, body));
-    }
-    if (action === "create-waste") {
-      return Response.json(await createWasteLog(db, actor, body), { status: 201 });
-    }
-    if (action === "handover-waste") {
-      return Response.json(await handoverWasteLog(db, actor, body));
-    }
-    if (action === "create-document") {
-      return Response.json(await createQualityDocument(db, actor, body), { status: 201 });
-    }
-    if (action === "decide-document") {
-      return Response.json(await decideQualityDocument(db, actor, body));
-    }
-    if (action === "create-incident") {
-      return Response.json(await createQualityIncident(db, actor, body), { status: 201 });
-    }
-    if (action === "update-incident") {
-      return Response.json(await updateQualityIncident(db, actor, body));
-    }
+    const handlers: Record<string, { status: number; run: () => Promise<unknown> }> = {
+      "create-check": { status: 201, run: () => createSksCheck(db, actor, body) },
+      "verify-check": { status: 200, run: () => verifySksCheck(db, actor, body) },
+      "create-waste": { status: 201, run: () => createWasteLog(db, actor, body) },
+      "handover-waste": { status: 200, run: () => handoverWasteLog(db, actor, body) },
+      "create-document": { status: 201, run: () => createQualityDocument(db, actor, body) },
+      "decide-document": { status: 200, run: () => decideQualityDocument(db, actor, body) },
+      "create-incident": { status: 201, run: () => createQualityIncident(db, actor, body) },
+      "update-incident": { status: 200, run: () => updateQualityIncident(db, actor, body) },
+    };
 
-    return Response.json({ error: "Geçersiz SKS işlemi.", code: "INVALID_ACTION" }, { status: 400 });
+    if (!Object.hasOwn(handlers, action)) {
+      return Response.json({ error: "Geçersiz SKS işlemi.", code: "INVALID_ACTION" }, { status: 400 });
+    }
+    const entry = handlers[action];
+    return Response.json(await entry.run(), { status: entry.status });
   } catch (error) {
     return securityResponse(error, request);
   }

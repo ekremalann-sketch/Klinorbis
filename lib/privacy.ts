@@ -15,8 +15,10 @@ function validCard(value: string) {
 export function redactPII(input: string): RedactionResult {
   let maskedText = input.normalize("NFC"); const detected: string[] = [];
   const mark = (type: string, token: string) => { detected.push(type); return token; };
-  // Unicode boundaries avoid leaking the Turkish part of an email address.
-  maskedText = maskedText.replace(/[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+\.[\p{L}]{2,}/gu, () => mark("E-POSTA", "[EMAIL_MASKED]"));
+  // Unicode boundaries avoid leaking the Turkish part of an email address without backtracking.
+  if (maskedText.includes("@")) {
+    maskedText = maskedText.replace(/(?<![\p{L}\p{N}._%+-])[\p{L}\p{N}._%+-]{1,64}@[\p{L}\p{N}-]{1,63}(?:\.[\p{L}\p{N}-]{1,63}){1,8}/gu, () => mark("E-POSTA", "[EMAIL_MASKED]"));
+  }
   maskedText = maskedText.replace(/\b[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]){11,30}\b/gi, () => mark("IBAN", "[IBAN_MASKED]"));
   maskedText = maskedText.replace(/(?<!\d)(?:[1-9][ .-]?)(?:\d[ .-]?){9}\d(?!\d)/g, value => validTckn(value.replace(/\D/g, "")) ? mark("TCKN", "[TCKN_MASKED]") : value);
   maskedText = maskedText.replace(/(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)/g, value => validCard(value) ? mark("KART", "[CARD_MASKED]") : value);
