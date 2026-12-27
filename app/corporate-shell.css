@@ -46,12 +46,14 @@
     height: 100vh;
     overflow-y: auto;
     transform: translateX(-100%);
-    transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+    visibility: hidden;
+    transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), visibility 160ms ease;
     box-shadow: 0 20px 48px color-mix(in srgb, var(--ui-brand) 45%, transparent);
   }
 
   .cs-sidebar[data-open="true"] {
     transform: translateX(0);
+    visibility: visible;
   }
 }
 
@@ -428,4 +430,109 @@
   .cs-subtitle-bar {
     display: none;
   }
+}
+
+.cs-user-card {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--ui-paper) 9%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ui-paper) 14%, transparent);
+  display: grid;
+  gap: 2px;
+}
+
+.cs-user-card b {
+  font-size: 0.85rem;
+  color: var(--ui-paper);
+}
+
+.cs-user-card small {
+  font-size: 0.74rem;
+  color: hsl(212 32% 78%);
+}
+
+.cs-logout-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  margin-bottom: 10px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--ui-paper) 22%, transparent);
+  color: var(--ui-paper);
+  text-decoration: none;
+  font-weight: 700;
+  font-size: 0.84rem;
+}
+
+.cs-logout-btn:hover {
+  background: color-mix(in srgb, var(--ui-paper) 12%, transparent);
+}
+
+.cs-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.cs-bell-link {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 9px;
+  border: 1px solid var(--ui-border);
+  background: var(--ui-paper);
+  color: var(--ui-brand);
+  text-decoration: none;
+}
+
+.cs-bell-badge {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgb(176 32 32);
+  color: rgb(255 255 255);
+  font-size: 0.7rem;
+  font-weight: 700;
+  display: inline-grid;
+  place-items: center;
+}
+
+.cs-top-user {
+  display: none;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--ui-brand);
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (min-width: 900px) {
+  .cs-top-user {
+    display: inline-block;
+  }
+}
+
+.cs-top-logout {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid var(--ui-border);
+  color: var(--ui-brand);
+  text-decoration: none;
+  font-size: 0.82rem;
+  font-weight: 700;
 }

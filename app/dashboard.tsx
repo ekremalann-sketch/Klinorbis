@@ -1203,7 +1203,7 @@ export default function Dashboard({
           })}
           {SETTINGS_LINKS[menuRole] && (
             <details className="nav-settings" open={SETTINGS_LINKS[menuRole].some((link) => link.view === initialView)}>
-              <summary>Ayarlar altı</summary>
+              <summary>Yönetim ve ayarlar</summary>
               {SETTINGS_LINKS[menuRole].map((link) => (
                 <button key={link.view} type="button" className={initialView === link.view ? "active" : ""} onClick={() => navigate(link.view as View)}>{link.label}</button>
               ))}

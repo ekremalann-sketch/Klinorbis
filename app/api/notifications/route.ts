@@ -18,7 +18,8 @@ export async function GET(request: Request) {
     await enforceRateLimit(request, actor, "notifications.read", 120, 60);
     const db = getDb();
     if (Date.now() - lastSweep > 60_000) { lastSweep = Date.now(); await escalateOverdueTasks(db).catch(() => undefined); await escalateCoordJobs(db).catch(() => undefined); }
-    return Response.json(await listNotifications(db, actor.email), { headers: { "cache-control": "no-store, private" } });
+    const data = await listNotifications(db, actor.email);
+    return Response.json({ ...data, actor: { label: actor.label, role: actor.role, unitCodes: actor.unitCodes } }, { headers: { "cache-control": "no-store, private" } });
   } catch (error) {
     return securityResponse(error, request);
   }
