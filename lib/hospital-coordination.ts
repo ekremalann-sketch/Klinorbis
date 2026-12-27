@@ -186,7 +186,13 @@ async function processMessage(actor:RequestActor,tenant:string,m:Message,retry=f
    statements.push(q("INSERT INTO simops_jobs(tenant,id,kind,bed,unit,authority,reason,created_at,updated_at) VALUES(?,?,'review',?,'YTK',?,'SOURCE_CORRECTION',?,?)",tenant,task,b.id,m.authority,Date.now(),Date.now()));
   }else{
    const departure=m.kind==='departure.confirmed',occupied=m.kind==='occupancy.confirmed';
-   statements.push(q('UPDATE simops_beds SET hbys=?,physical=?,cleaning=?,review=?,source_version=?,observed_at=?,version=version+1 WHERE tenant=? AND id=?',occupied?'occupied':departure?'vacant':b.hbys,departure?'departed':occupied?'occupied':b.physical,departure?'queued':occupied?'dirty':b.cleaning,b.review,m.source_version,m.observed_at,tenant,b.id));
+   const matchesPhysical=(occupied&&b.physical==='occupied')||(departure&&b.physical==='departed');
+   const nextReview=b.review&&matchesPhysical?0:b.review;
+   statements.push(q('UPDATE simops_beds SET hbys=?,physical=?,cleaning=?,review=?,source_version=?,observed_at=?,version=version+1 WHERE tenant=? AND id=?',occupied?'occupied':departure?'vacant':b.hbys,departure?'departed':occupied?'occupied':b.physical,departure?'queued':occupied?'dirty':b.cleaning,nextReview,m.source_version,m.observed_at,tenant,b.id));
+   if(b.review&&nextReview===0){
+    statements.push(q("UPDATE simops_jobs SET status='done',reason='HBYS_MATCHED',version=version+1,updated_at=? WHERE tenant=? AND bed=? AND kind='review' AND status NOT IN('done','cancelled')",Date.now(),tenant,b.id));
+    statements.push(log(tenant,actor,'bed.review.auto-closed',b.id));
+   }
    if(departure){const open=await q("SELECT id FROM simops_jobs WHERE tenant=? AND bed=? AND kind='cleaning' AND status NOT IN('done','cancelled')",tenant,b.id).first<{id:string}>();task=open?.id??`SIM-CLN-${crypto.randomUUID().slice(0,8)}`;
     if(!open){
      const now=Date.now();
@@ -272,6 +278,13 @@ export async function transitionCoord(actor:RequestActor,tenant:string,id:string
    const cleanId=`SIM-CLN-${crypto.randomUUID().slice(0,8)}`;
    st.push(q("INSERT INTO simops_jobs(tenant,id,kind,bed,unit,authority,created_at,updated_at) VALUES(?,?,'cleaning',?,'CTM',?,?,?)",tenant,cleanId,j.bed,j.authority,now,now));
    st.push(...notifyStatements(await coordUnitRecipients(tenant,'CTM'),{kind:'cleaning',title:'Yeni yatak temizlik görevi',detail:`${j.bed} transfer sonrası temizlik bekliyor · ${cleanId}`,path:`/temizlik?yatak=${j.bed}`,key:`simops:clean:${tenant}:${cleanId}`},now));
+  }
+  if(j.patient){
+   const openAdm=await q('SELECT id FROM simops_admissions WHERE tenant=? AND patient=? AND placed_at IS NULL LIMIT 1',tenant,j.patient).first<{id:string}>().catch(()=>null);
+   if(openAdm){
+    st.push(q('UPDATE simops_admissions SET placed_at=?,version=version+1 WHERE tenant=? AND id=? AND placed_at IS NULL',now,tenant,openAdm.id));
+    st.push(log(tenant,actor,'admission.auto-placed',openAdm.id));
+   }
   }
   st.push(q("UPDATE simops_beds SET physical='occupied',hbys='unknown',review=1,cleaning='dirty',version=version+1 WHERE tenant=? AND id=?",tenant,j.target),q("UPDATE simops_beds SET physical='departed',hbys='unknown',cleaning='queued',review=1,version=version+1 WHERE tenant=? AND id=?",tenant,j.bed),q('DELETE FROM simops_reservations WHERE tenant=? AND job=?',tenant,id));
  }

@@ -24,6 +24,7 @@ import {
   workflowJobs,
 } from "../db/schema";
 import { getAutomationAgentStatus } from "./agent-health";
+import { bedSummary } from "./bed-truth";
 import { availableCapacity, currentControlTowerHeartbeat, ensureControlTowerBaseline } from "./control-tower";
 import { HOSPITAL_UNITS, findUnit } from "./hospital-units";
 import { currentPilotHeartbeat, ensurePilotBaseline } from "./pilot-automation";
@@ -187,26 +188,67 @@ export async function workspaceSnapshot(db: Db, actor: RequestActor) {
   taskRows.filter((task) => !["completed", "cancelled", "scheduled"].includes(task.status)).forEach((task) => queueByUnit.set(task.unitCode, (queueByUnit.get(task.unitCode) || 0) + 1));
   const persistedUnits = new Map(persistedUnitRows.map((unit) => [unit.code, unit]));
   const unitRows = staticUnits.map((unit) => ({ ...unit, ...(persistedUnits.get(unit.code) || {}) }));
-  const visibleFacilityCodes = new Set(capacityRows.map((row) => row.facilityCode));
+  const bedTruth = await safeQuery(bedSummary(db, actor.canSeeAllUnits ? null : unitCodes), {
+    total: { toplam: 0, ayrilmis: 0, dolu: 0, kirli: 0, temizleniyor: 0, kontrol: 0, hazir: 0, engelli: 0 },
+    units: [],
+    installed: false,
+  });
+  const effectiveCapacityRows = bedTruth.installed
+    ? bedTruth.units.map((u, idx) => ({
+        id: idx + 1,
+        facilityCode: "SIM-KURUM-A",
+        unitCode: u.unitCode,
+        resourceCode: "YATAK",
+        resourceLabel: `${u.unitName} · Yatak`,
+        total: u.counts.toplam,
+        occupied: u.counts.dolu,
+        reserved: u.counts.ayrilmis,
+        blocked: u.counts.engelli,
+        cleaning: u.counts.kirli + u.counts.temizleniyor + u.counts.kontrol,
+        staffed: Math.max(0, u.counts.toplam - u.counts.engelli),
+        dischargeForecast: 0,
+        incoming: 0,
+        outgoing: 0,
+        status: u.counts.hazir > 0 ? "available" : "full",
+        training: false,
+        updatedAt: new Date(),
+      }))
+    : capacityRows;
+  const visibleFacilityCodes = new Set(effectiveCapacityRows.map((row) => row.facilityCode));
   const visibleFacilities = facilityRows.filter((facility) => actor.canSeeAllUnits || visibleFacilityCodes.has(facility.code));
-  const capacitySummary = {
-    total: capacityRows.reduce((sum, row) => sum + row.total, 0),
-    occupied: capacityRows.reduce((sum, row) => sum + row.occupied, 0),
-    reserved: capacityRows.reduce((sum, row) => sum + row.reserved, 0),
-    available: capacityRows.reduce((sum, row) => sum + availableCapacity(row), 0),
-    blocked: capacityRows.reduce((sum, row) => sum + row.blocked + row.cleaning, 0),
-    dischargeForecast: capacityRows.reduce((sum, row) => sum + row.dischargeForecast, 0),
-    incoming: capacityRows.reduce((sum, row) => sum + row.incoming, 0),
-    outgoing: capacityRows.reduce((sum, row) => sum + row.outgoing, 0),
-    transfersOpen: transferRows.filter((row) => !["completed", "rejected"].includes(row.status)).length,
-    autoAccepted: transferRows.filter((row) => ["accepted", "scheduled", "transport_assigned", "in_transit", "completed"].includes(row.status)).length,
-    autoRejected: transferRows.filter((row) => row.status === "rejected").length,
-    checking: transferRows.filter((row) => ["received", "checking"].includes(row.status)).length,
-  };
+  const capacitySummary = bedTruth.installed
+    ? {
+        total: bedTruth.total.toplam,
+        occupied: bedTruth.total.dolu,
+        reserved: bedTruth.total.ayrilmis,
+        available: bedTruth.total.hazir,
+        blocked: bedTruth.total.engelli + bedTruth.total.kirli + bedTruth.total.temizleniyor + bedTruth.total.kontrol,
+        dischargeForecast: 0,
+        incoming: 0,
+        outgoing: 0,
+        transfersOpen: transferRows.filter((row) => !["completed", "rejected"].includes(row.status)).length,
+        autoAccepted: transferRows.filter((row) => ["accepted", "scheduled", "transport_assigned", "in_transit", "completed"].includes(row.status)).length,
+        autoRejected: transferRows.filter((row) => row.status === "rejected").length,
+        checking: transferRows.filter((row) => ["received", "checking"].includes(row.status)).length,
+      }
+    : {
+        total: capacityRows.reduce((sum, row) => sum + row.total, 0),
+        occupied: capacityRows.reduce((sum, row) => sum + row.occupied, 0),
+        reserved: capacityRows.reduce((sum, row) => sum + row.reserved, 0),
+        available: capacityRows.reduce((sum, row) => sum + availableCapacity(row), 0),
+        blocked: capacityRows.reduce((sum, row) => sum + row.blocked + row.cleaning, 0),
+        dischargeForecast: capacityRows.reduce((sum, row) => sum + row.dischargeForecast, 0),
+        incoming: capacityRows.reduce((sum, row) => sum + row.incoming, 0),
+        outgoing: capacityRows.reduce((sum, row) => sum + row.outgoing, 0),
+        transfersOpen: transferRows.filter((row) => !["completed", "rejected"].includes(row.status)).length,
+        autoAccepted: transferRows.filter((row) => ["accepted", "scheduled", "transport_assigned", "in_transit", "completed"].includes(row.status)).length,
+        autoRejected: transferRows.filter((row) => row.status === "rejected").length,
+        checking: transferRows.filter((row) => ["received", "checking"].includes(row.status)).length,
+      };
   const reportResult = {
     generatedAt: new Date().toISOString(),
     facilities: visibleFacilities.length,
-    resources: capacityRows.length,
+    resources: effectiveCapacityRows.length,
     available: capacitySummary.available,
     dischargeForecast: capacitySummary.dischargeForecast,
     transfersOpen: capacitySummary.transfersOpen,
@@ -247,7 +289,7 @@ export async function workspaceSnapshot(db: Db, actor: RequestActor) {
       connectors: automationConnectorStatus(),
     },
     facilities: visibleFacilities,
-    capacity: capacityRows.map((row) => ({ ...row, available: availableCapacity(row) })),
+    capacity: effectiveCapacityRows.map((row) => ({ ...row, available: availableCapacity(row) })),
     capacitySummary,
     transfers: transferRows.map((row) => ({ ...row, alternatives: safeJsonArray(row.alternatives) })),
     shifts: shiftRows,
