@@ -247,17 +247,30 @@ export async function decideHandoff(db: Db, actor: RequestActor, id: number, acc
   }
 }
 
-/** Vardiya uygunluğu: kişinin bu birimde vardiya kaydı varsa ve şu an etkin değilse "vardiya dışı". Kayıt yoksa "bilinmiyor". */
+/** Vardiya uygunluğu: kişinin bu birimde vardiya kaydı (staff_shifts veya simops_duty) varsa ve şu an etkin değilse "vardiya dışı". Kayıt yoksa "bilinmiyor". */
 export async function shiftAvailability(db: Db, emails: string[], unitCode: string, now = new Date()) {
   const out = new Map<string, "vardiyada" | "vardiya_disi" | "bilinmiyor">();
   if (!emails.length) return out;
   const rows = await db.select({ email: staffShifts.staffEmail, status: staffShifts.status, startedAt: staffShifts.startedAt, endsAt: staffShifts.endsAt })
     .from(staffShifts).where(and(inArray(staffShifts.staffEmail, emails), eq(staffShifts.unitCode, unitCode)));
+  const d1 = (globalThis as typeof globalThis & { __KLINORBIS_DB?: D1Database }).__KLINORBIS_DB;
+  let dutyRows: { email: string; starts_at: number; ends_at: number; available: number }[] = [];
+  if (d1) {
+    try {
+      const ph = emails.map(() => "?").join(",");
+      dutyRows = (await d1.prepare(`SELECT email, starts_at, ends_at, available FROM simops_duty WHERE unit = ? AND email IN (${ph})`).bind(unitCode, ...emails).all<{ email: string; starts_at: number; ends_at: number; available: number }>()).results;
+    } catch {
+      dutyRows = [];
+    }
+  }
+  const nowMs = now.getTime();
   for (const e of emails) {
-    const mine = rows.filter((r) => r.email === e);
-    if (!mine.length) { out.set(e, "bilinmiyor"); continue; }
-    const on = mine.some((r) => r.status === "active" && new Date(r.startedAt).getTime() <= now.getTime() && new Date(r.endsAt).getTime() > now.getTime());
-    out.set(e, on ? "vardiyada" : "vardiya_disi");
+    const mineShifts = rows.filter((r) => r.email === e);
+    const mineDuty = dutyRows.filter((d) => d.email === e);
+    if (!mineShifts.length && !mineDuty.length) { out.set(e, "bilinmiyor"); continue; }
+    const onDuty = mineDuty.some((d) => d.available === 1 && d.starts_at <= nowMs && d.ends_at > nowMs);
+    const onShift = !mineDuty.length && mineShifts.some((r) => r.status === "active" && new Date(r.startedAt).getTime() <= nowMs && new Date(r.endsAt).getTime() > nowMs);
+    out.set(e, onDuty || onShift ? "vardiyada" : "vardiya_disi");
   }
   return out;
 }

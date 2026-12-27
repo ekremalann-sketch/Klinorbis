@@ -16,7 +16,7 @@ function decision(tenant: string, job: string, round: number, kind: string, targ
 }
 export const COORD_LABEL='SİMÜLASYON · Kurgusal hastane · Rakamlar varsayımlara dayanır, gerçek pilot sonucu değildir.';
 export type Bed={tenant:string;id:string;campus:string;building:string;floor:string;unit:string;room:string;physical:string;hbys:string;cleaning:string;technical:number;staffed:number;review:number;source_version:number;observed_at:number|null;version:number;state_since?:number|null};
-export type Job={tenant:string;id:string;kind:string;bed:string;target:string|null;unit:string;status:string;owner:string|null;authority:string;patient:string|null;reason:string;version:number;created_at:number;updated_at:number;transport_mode?:string|null;isolation?:number;urgency?:string;picked_at?:number|null;delay_reason?:string|null};
+export type Job={tenant:string;id:string;kind:string;bed:string;target:string|null;unit:string;status:string;owner:string|null;authority:string;patient:string|null;reason:string;version:number;created_at:number;updated_at:number;transport_mode?:string|null;isolation?:number;urgency?:string;picked_at?:number|null;delay_reason?:string|null;canAct?:boolean};
 type Message={tenant:string;id:string;bed:string;kind:string;source_version:number;observed_at:number;authority:string;hash:string;status:string;code:string|null;task:string|null;attempts:number;received_at:number};
 type Incoming={id:string;bed:string;kind:'discharge.recorded'|'departure.confirmed'|'occupancy.confirmed'|'cancel'|'correction';sourceVersion:number;observedAt:number;authority:string;synthetic:true};
 const db=()=>{const d=(globalThis as typeof globalThis&{__KLINORBIS_DB?:D1Database}).__KLINORBIS_DB;if(!d)throw new SecurityError(503,'Veritabanı kullanılamıyor.','DATABASE_UNAVAILABLE');return d;};
@@ -24,9 +24,16 @@ const q=(sql:string,...args:unknown[])=>db().prepare(sql).bind(...args);
 async function rows<T>(sql:string,...args:unknown[]){return (await q(sql,...args).all<T>()).results;}
 function fail(code:string,msg:string,status=409):never{throw new SecurityError(status,msg,code);}
 const admin=(actor:RequestActor)=>actor.role==='operations_manager';
+const OP_ROLES=['operations_manager','unit_manager','clinician','call_agent'];
 export async function coordScope(actor:RequestActor,tenant:string){
  if(!['SIM-KURUM-A','SIM-KURUM-B'].includes(tenant))fail('TENANT_INVALID','Kurum bulunamadı.',404);
- if(!await q('SELECT 1 AS ok FROM simops_members WHERE tenant=? AND email=?',tenant,actor.email).first())fail('TENANT_DENIED','Bu sentetik kurum için yetkiniz yok.',403);
+ const memberships=await rows<{tenant:string}>('SELECT tenant FROM simops_members WHERE email=?',actor.email);
+ if(memberships.length){
+  if(!memberships.some(m=>m.tenant===tenant))fail('TENANT_DENIED','Bu sentetik kurum için yetkiniz yok.',403);
+  return;
+ }
+ if(tenant==='SIM-KURUM-A'&&OP_ROLES.includes(actor.role))return;
+ fail('TENANT_DENIED','Bu sentetik kurum için yetkiniz yok.',403);
 }
 async function writable(){if(await automationStopped(getDb()))fail('AUTOMATION_PAUSED','Acil durdurma etkin.');}
 function log(tenant:string,actor:RequestActor,action:string,resource:string){return q('INSERT INTO simops_log(tenant,actor,action,resource,at) VALUES(?,?,?,?,?)',tenant,actor.email,action,resource,Date.now());}
@@ -71,26 +78,39 @@ export async function initCoord(actor:RequestActor){
  statements.push(log(tenant,actor,'simulation.init','hospital'));await batch(statements);return {tenant};
 }
 export async function coordView(actor:RequestActor,tenant:string){
- const membership=await q('SELECT 1 AS ok FROM simops_members WHERE tenant=? AND email=?',tenant,actor.email).first();
- if(!membership){if(tenant==='SIM-KURUM-A'&&admin(actor))return {initialized:false,label:COORD_LABEL,realConnection:'Kapalı',beds:[],jobs:[],messages:[],audit:[],canManage:true};await coordScope(actor,tenant);}
  await coordScope(actor,tenant);
  const beds=await rows<Bed>('SELECT * FROM simops_beds WHERE tenant=? ORDER BY id',tenant);
- const unitCodes = actor.unitCodes;
- const scope = admin(actor) ? '' : ' AND unit IN (' + (unitCodes.map(() => '?').join(',') || 'NULL') + ')';
- const bindings = admin(actor) ? [tenant] : [tenant, ...unitCodes];
- const open = await rows<Job>("SELECT * FROM simops_jobs WHERE tenant=?" + scope + " AND status NOT IN ('done','cancelled') ORDER BY created_at DESC, id", ...bindings);
- const closed = await rows<Job>("SELECT * FROM simops_jobs WHERE tenant=?" + scope + " AND status IN ('done','cancelled') ORDER BY created_at DESC, id LIMIT 200", ...bindings);
+ const canPlanDuty=admin(actor)||actor.role==='unit_manager';
+ const allUnitRows=admin(actor)?await rows<{code:string}>('SELECT code FROM hospital_units WHERE active=1 ORDER BY code').catch(()=>[]):[];
+ const dutyUnits=admin(actor)?[...new Set([...allUnitRows.map(u=>u.code),...beds.map(b=>b.unit),'CTM','ULS','YTK'])].sort():actor.role==='unit_manager'?[...actor.unitCodes]:[];
+ if(!beds.length){
+  return {initialized:false,label:COORD_LABEL,admissions:[],turnaround:null,realConnection:'Kapalı',canManage:admin(actor),canPlanDuty,dutyUnits,me:actor.email,canInspect:['operations_manager','unit_manager'].includes(actor.role),beds:[],reservations:[],jobs:[],transferDecisions:[],duty:[],messages:[],audit:[],serverNow:Date.now()};
+ }
+ const unitCodes=actor.unitCodes;
+ const canSeeAllBeds=admin(actor)||unitCodes.includes('YTK');
+ const visibleBeds=beds.filter(b=>canSeeAllBeds||unitCodes.includes(b.unit));
+ const visibleBedIds=visibleBeds.map(b=>b.id);
+ const scope=admin(actor)?'':' AND unit IN ('+(unitCodes.map(()=>'?').join(',')||'NULL')+')';
+ const bindings=admin(actor)?[tenant]:[tenant,...unitCodes];
+ const open=await rows<Job>("SELECT * FROM simops_jobs WHERE tenant=?"+scope+" AND status NOT IN ('done','cancelled') ORDER BY created_at DESC, id",...bindings);
+ const closed=await rows<Job>("SELECT * FROM simops_jobs WHERE tenant=?"+scope+" AND status IN ('done','cancelled') ORDER BY created_at DESC, id LIMIT 200",...bindings);
  // Hedef birim, kendisine teklif edilen transferi görür (taşıma birimi üyesi olmasa da).
- const offers = admin(actor) || !unitCodes.length ? [] : await rows<Job>("SELECT j.* FROM simops_jobs j JOIN simops_beds b ON b.tenant=j.tenant AND b.id=j.target WHERE j.tenant=? AND j.kind='transport' AND j.status='offered' AND b.unit IN (" + unitCodes.map(() => '?').join(',') + ")", tenant, ...unitCodes);
- for (const offer of offers) if (!open.some(job => job.id === offer.id)) open.push(offer);
- const visibleTransfers = open.filter(job => job.kind === 'transport').map(job => job.id);
- const transferDecisions = visibleTransfers.length ? await rows<{job:string;round:number;decision:string;target:string;reason:string|null;at:number}>("SELECT job,round,decision,target,reason,at FROM simops_transfer_decisions WHERE tenant=? AND job IN (" + visibleTransfers.map(() => '?').join(',') + ") ORDER BY job,round,at", tenant, ...visibleTransfers) : [];
- const now = Date.now();
- const jobs = [...open, ...closed].map(job =>
-  job.kind==='transport' && HOLD_STATUSES.includes(job.status) && job.created_at<=now-TRANSPORT_HOLD_MS
-   ? {...job,status:'expired',reason:'Yatak ayırma süresi doldu'}
-   : job
- );
+ const offers=admin(actor)||!unitCodes.length?[]:await rows<Job>("SELECT j.* FROM simops_jobs j JOIN simops_beds b ON b.tenant=j.tenant AND b.id=j.target WHERE j.tenant=? AND j.kind='transport' AND j.status='offered' AND b.unit IN ("+unitCodes.map(()=>'?').join(',')+")",tenant,...unitCodes);
+ for(const offer of offers)if(!open.some(job=>job.id===offer.id))open.push(offer);
+ // B-1: servis kendi yatağındaki işleri salt okur izler (canAct: false).
+ if(!admin(actor)&&visibleBedIds.length){
+  const ph=visibleBedIds.map(()=>'?').join(',');
+  const bedOpen=await rows<Job>("SELECT * FROM simops_jobs WHERE tenant=? AND (bed IN ("+ph+") OR target IN ("+ph+")) AND status NOT IN ('done','cancelled') ORDER BY created_at DESC, id",tenant,...visibleBedIds,...visibleBedIds);
+  for(const bj of bedOpen)if(!open.some(job=>job.id===bj.id))open.push(bj);
+ }
+ const visibleTransfers=open.filter(job=>job.kind==='transport').map(job=>job.id);
+ const transferDecisions=visibleTransfers.length?await rows<{job:string;round:number;decision:string;target:string;reason:string|null;at:number}>("SELECT job,round,decision,target,reason,at FROM simops_transfer_decisions WHERE tenant=? AND job IN ("+visibleTransfers.map(()=>'?').join(',')+") ORDER BY job,round,at",tenant,...visibleTransfers):[];
+ const now=Date.now();
+ const jobs=[...open,...closed].map(job=>{
+  const canAct=admin(actor)||unitCodes.includes(job.unit);
+  const expired=job.kind==='transport'&&HOLD_STATUSES.includes(job.status)&&job.created_at<=now-TRANSPORT_HOLD_MS;
+  return expired?{...job,status:'expired',reason:'Yatak ayırma süresi doldu',canAct}:{...job,canAct};
+ });
  const messages=admin(actor)?await rows<Message>('SELECT * FROM simops_messages WHERE tenant=? ORDER BY received_at DESC LIMIT 100',tenant):[];
  const reservations=await rows<{bed:string;job:string}>("SELECT r.bed,r.job FROM simops_reservations r JOIN simops_jobs j ON j.tenant=r.tenant AND j.id=r.job WHERE r.tenant=? AND (j.status='active' OR (j.status IN ('offered','queued','accepted') AND j.created_at>?))",tenant,Date.now()-TRANSPORT_HOLD_MS);
  const last=messages.filter(m=>m.status==='processed').reduce((a,m)=>Math.max(a,m.observed_at),0);
@@ -106,7 +126,19 @@ export async function coordView(actor:RequestActor,tenant:string){
   const by=new Map(cj.map(j=>[j.id,{created:j.created_at} as Record<string,number>]));for(const e of ev){const t=by.get(e.resource);if(t)t[e.action]=e.at;}
   turn=turnaround([...by.values()]);
  }
- return {initialized:true,label:COORD_LABEL,admissions,turnaround:turn,realConnection:'Kapalı',source:'Sentetik HBYS simülatörü; gerçek üretici bağlantısı yok',canManage:admin(actor),me:actor.email,canInspect:['operations_manager','unit_manager'].includes(actor.role),beds:beds.filter(b=>admin(actor)||actor.unitCodes.includes(b.unit)).map(b=>({...b,ready:bedReady(b)&&!reservations.some(r=>r.bed===b.id),stale:!b.observed_at,reserved:reservations.some(r=>r.bed===b.id)})),reservations,jobs,transferDecisions,duty:admin(actor)?await rows('SELECT email,unit,starts_at,ends_at,available FROM simops_duty WHERE tenant=?',tenant):[],messages,lastSuccessfulData:last||null,receivedCount:messages.length,quarantine:messages.filter(m=>m.status==='quarantine').length,review:messages.filter(m=>m.status==='review').length,audit:admin(actor)?await rows('SELECT action,resource,at FROM simops_log WHERE tenant=? ORDER BY id DESC LIMIT 100',tenant):[],serverNow:Date.now()};
+ // B-2: vardiya görünümü (simops_duty + staff_shifts tek kuralda birleşir; birim kapsamıyla süzülür).
+ const dutyMap=new Map<string,{email:string;unit:string;starts_at:number;ends_at:number;available:number}>();
+ const dutyWhere=admin(actor)?'':' AND unit IN ('+(unitCodes.map(()=>'?').join(',')||'NULL')+')';
+ const dutyRows=await rows<{email:string;unit:string;starts_at:number;ends_at:number;available:number}>('SELECT email,unit,starts_at,ends_at,available FROM simops_duty WHERE tenant=?'+dutyWhere,tenant,...(admin(actor)?[]:unitCodes));
+ for(const d of dutyRows)dutyMap.set(`${d.email}:${d.unit}`,d);
+ const shiftWhere=admin(actor)?'':' AND unit_code IN ('+(unitCodes.map(()=>'?').join(',')||'NULL')+')';
+ const staffShiftRows=await rows<{staff_email:string;unit_code:string;started_at:number;ends_at:number;status:string}>('SELECT staff_email,unit_code,started_at,ends_at,status FROM staff_shifts WHERE staff_email IS NOT NULL'+shiftWhere,...(admin(actor)?[]:unitCodes)).catch(()=>[]);
+ for(const s of staffShiftRows){
+  const key=`${s.staff_email}:${s.unit_code}`;
+  if(!dutyMap.has(key))dutyMap.set(key,{email:s.staff_email,unit:s.unit_code,starts_at:s.started_at,ends_at:s.ends_at,available:s.status==='active'?1:0});
+ }
+ const duty=[...dutyMap.values()].sort((a,b)=>a.unit.localeCompare(b.unit)||a.email.localeCompare(b.email));
+ return {initialized:true,label:COORD_LABEL,admissions,turnaround:turn,realConnection:'Kapalı',source:'Sentetik HBYS simülatörü; gerçek üretici bağlantısı yok',canManage:admin(actor),canPlanDuty,dutyUnits,me:actor.email,canInspect:['operations_manager','unit_manager'].includes(actor.role),beds:visibleBeds.map(b=>({...b,ready:bedReady(b)&&!reservations.some(r=>r.bed===b.id),stale:!b.observed_at,reserved:reservations.some(r=>r.bed===b.id)})),reservations,jobs,transferDecisions,duty,messages,lastSuccessfulData:last||null,receivedCount:messages.length,quarantine:messages.filter(m=>m.status==='quarantine').length,review:messages.filter(m=>m.status==='review').length,audit:admin(actor)?await rows('SELECT action,resource,at FROM simops_log WHERE tenant=? ORDER BY id DESC LIMIT 100',tenant):[],serverNow:Date.now()};
 }
 export function validateIncoming(raw:unknown):Incoming{
  if(!raw||typeof raw!=='object'||Array.isArray(raw))fail('INVALID_EVENT','Olay nesne olmalıdır.',422);
@@ -271,13 +303,31 @@ export async function cancelTransport(actor: RequestActor, tenant: string, id: s
  return {id, status:'cancelled'};
 }
 // Synthetic duty uses the existing active staff/unit directory; it never grants real staff permissions.
-export async function setCoordDuty(actor:RequestActor,tenant:string,body:Record<string,unknown>){await coordScope(actor,tenant);if(!admin(actor))fail('MANAGER_REQUIRED','Vardiyayı operasyon yöneticisi planlar.',403);await writable();
- const email=typeof body.email==='string'?body.email.toLowerCase().trim():'',unit=String(body.unit),start=Number(body.startsAt),end=Number(body.endsAt),now=Date.now();
- const target=await q("SELECT s.email FROM staff_accounts s WHERE s.email=? AND s.active=1 AND s.system_role IN ('operations_manager','unit_manager','clinician','call_agent') AND (s.system_role='operations_manager' OR EXISTS(SELECT 1 FROM unit_memberships u WHERE u.email=s.email AND u.unit_code=? AND u.active=1))",email,unit).first();
- if(!target||!['CTM','ULS','YTK'].includes(unit)||!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||end<=start||end-start>16*3600000||end<now||end>now+7*86400000)fail('INVALID_DUTY','Etkin birim üyesi ve en fazla 16 saatlik geçerli vardiya gerekli.',422);
- await batch([q('INSERT OR IGNORE INTO simops_members(tenant,email) VALUES(?,?)',tenant,email),q('INSERT INTO simops_duty(tenant,email,unit,starts_at,ends_at,available) VALUES(?,?,?,?,?,?) ON CONFLICT(tenant,email,unit) DO UPDATE SET starts_at=excluded.starts_at,ends_at=excluded.ends_at,available=excluded.available',tenant,email,unit,start,end,body.available===true?1:0),log(tenant,actor,'duty.planned',unit)]);return {unit};
+export async function setCoordDuty(actor:RequestActor,tenant:string,body:Record<string,unknown>){await coordScope(actor,tenant);await writable();
+ const email=typeof body.email==='string'?body.email.toLowerCase().trim():'',unit=String(body.unit??'').trim().toUpperCase(),start=Number(body.startsAt),end=Number(body.endsAt),now=Date.now();
+ if(!admin(actor)&&!(actor.role==='unit_manager'&&actor.unitCodes.includes(unit)))fail('MANAGER_REQUIRED','Vardiyayı operasyon yöneticisi veya ilgili birim sorumlusu planlar.',403);
+ if(!/^[A-Z0-9]{2,8}$/.test(unit))fail('INVALID_DUTY','Geçerli birim kodu gerekli.',422);
+ const target=await q("SELECT s.email,s.display_label,s.system_role FROM staff_accounts s WHERE s.email=? AND s.active=1 AND s.system_role IN ('operations_manager','unit_manager','clinician','call_agent') AND (s.system_role='operations_manager' OR EXISTS(SELECT 1 FROM unit_memberships u WHERE u.email=s.email AND u.unit_code=? AND u.active=1))",email,unit).first<{email:string;display_label:string;system_role:string}>();
+ if(!target||!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||end<=start||end-start>16*3600000||end<now||end>now+7*86400000)fail('INVALID_DUTY','Etkin birim üyesi ve en fazla 16 saatlik geçerli vardiya gerekli.',422);
+ const available=body.available===true?1:0;
+ const shiftRef=`SHF-DUTY-${tenant}-${unit}-${email}`;
+ const shiftStatus=available?'active':'off_duty';
+ const shiftCode=new Date(start).getUTCHours()>=16||new Date(start).getUTCHours()<6?'N2':'G1';
+ await batch([
+  q('INSERT OR IGNORE INTO simops_members(tenant,email) VALUES(?,?)',tenant,email),
+  q('INSERT INTO simops_duty(tenant,email,unit,starts_at,ends_at,available) VALUES(?,?,?,?,?,?) ON CONFLICT(tenant,email,unit) DO UPDATE SET starts_at=excluded.starts_at,ends_at=excluded.ends_at,available=excluded.available',tenant,email,unit,start,end,available),
+  q('INSERT INTO staff_shifts(reference,staff_label,facility_code,unit_code,role,shift_code,status,staff_email,training,started_at,ends_at,updated_at) VALUES(?,?,?,?,?,?,?,?,0,?,?,?) ON CONFLICT(reference) DO UPDATE SET status=excluded.status,shift_code=excluded.shift_code,started_at=excluded.started_at,ends_at=excluded.ends_at,updated_at=excluded.updated_at',shiftRef,target.display_label||email,tenant,unit,target.system_role,shiftCode,shiftStatus,email,start,end,now),
+  log(tenant,actor,'duty.planned',`${unit}:${email}`),
+ ]);
+ return {unit};
 }
-async function dutyGuard(tenant:string,email:string,unit:string){const now=Date.now();const sql="SELECT 1 FROM simops_duty d JOIN staff_accounts s ON s.email=d.email WHERE d.tenant=? AND d.email=? AND d.unit=? AND d.available=1 AND d.starts_at<=? AND d.ends_at>? AND s.active=1 AND s.system_role IN ('operations_manager','unit_manager','clinician','call_agent') AND (s.system_role='operations_manager' OR EXISTS (SELECT 1 FROM unit_memberships m WHERE m.email=d.email AND m.unit_code=d.unit AND m.active=1))";const args=[tenant,email,unit,now,now];if(!await q(sql,...args).first())fail('OFF_DUTY','Etkin birim üyeliği, uygunluk ve bu saatte geçerli vardiya gerekli.',403);return guard(sql,args);}
+async function dutyGuard(tenant:string,email:string,unit:string){
+ const now=Date.now();
+ const sql="SELECT 1 FROM staff_accounts s WHERE s.email=? AND s.active=1 AND s.system_role IN ('operations_manager','unit_manager','clinician','call_agent') AND (s.system_role='operations_manager' OR EXISTS (SELECT 1 FROM unit_memberships m WHERE m.email=s.email AND m.unit_code=? AND m.active=1)) AND (EXISTS (SELECT 1 FROM simops_duty d WHERE d.tenant=? AND d.email=s.email AND d.unit=? AND d.available=1 AND d.starts_at<=? AND d.ends_at>?) OR (NOT EXISTS (SELECT 1 FROM simops_duty d0 WHERE d0.tenant=? AND d0.email=s.email AND d0.unit=?) AND EXISTS (SELECT 1 FROM staff_shifts sh WHERE sh.staff_email=s.email AND sh.unit_code=? AND sh.status='active' AND sh.started_at<=? AND sh.ends_at>?)))";
+ const args=[email,unit,tenant,unit,now,now,tenant,unit,unit,now,now];
+ if(!await q(sql,...args).first())fail('OFF_DUTY','Etkin birim üyeliği, uygunluk ve bu saatte geçerli vardiya gerekli.',403);
+ return guard(sql,args);
+}
 export async function coordHandoff(actor:RequestActor,tenant:string,id:string,version:number,to:string,accept=false){await coordScope(actor,tenant);await writable();const j=await q('SELECT * FROM simops_jobs WHERE tenant=? AND id=?',tenant,id).first<Job&{handoff_to:string|null}>();if(!j||['done','cancelled'].includes(j.status)||j.version!==version)fail('CONFLICT','Açık görev veya sürüm değişti.');
  if(j.kind==='transport'&&HOLD_STATUSES.includes(j.status)&&j.created_at<=Date.now()-TRANSPORT_HOLD_MS)fail('RESERVATION_EXPIRED','Süresi dolmuş taşıma devredilemez.');
  if(accept){if(j.handoff_to!==actor.email)fail('HANDOFF_RECIPIENT','Yalnız belirtilen devralan onaylayabilir.',403);const d=await dutyGuard(tenant,actor.email,j.unit);await batch([...d,...guard('SELECT 1 FROM simops_jobs WHERE tenant=? AND id=? AND version=?',[tenant,id,version]),q('UPDATE simops_jobs SET owner=?,handoff_to=NULL,version=version+1,updated_at=? WHERE tenant=? AND id=?',actor.email,Date.now(),tenant,id),log(tenant,actor,'handoff.accept',id)]);
