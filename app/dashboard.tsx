@@ -1213,8 +1213,9 @@ export default function Dashboard({
             <p>KURUMSAL MODÜLLER</p>
             <Link className="nav-link" href="/izleme">Süreç İzleme</Link>
             <Link className="nav-link" href="/sks-kalite">SKS &amp; Kalite</Link>
-            <Link className="nav-link" href="/varliklar">Varlık &amp; Zimmet</Link>
+            <Link className="nav-link" href="/varliklar">Varlık &amp; Cihaz</Link>
             <Link className="nav-link" href="/kodlar">Renkli Kodlar</Link>
+            <Link className="nav-link" href="/yatak">Yatak &amp; Temizlik</Link>
           </div>
         </nav>
         <div className="system">

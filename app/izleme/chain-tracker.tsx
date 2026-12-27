@@ -3,7 +3,12 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import type { ChainHopDTO, ProcessChainDTO } from "../../lib/chain-tracker";
+import {
+  computeFlowEfficiencyKpis,
+  OPERATIONAL_AUTOMATION_CHAINS,
+} from "../../lib/flow-analytics";
 import type { GuidedIntakeSuggestion, IntakeChannel } from "../../lib/guided-intake";
+import CorporateShell from "../corporate-shell";
 import "./izleme.css";
 
 type IntakeSnapshot = {
@@ -166,6 +171,11 @@ export default function ChainTracker() {
     };
   }, [snap]);
 
+  const efficiencyKpis = useMemo(
+    () => computeFlowEfficiencyKpis(snap?.chains ?? []),
+    [snap],
+  );
+
   async function handleCreate(e: FormEvent) {
     e.preventDefault();
     if (!title.trim()) return;
@@ -214,42 +224,110 @@ export default function ChainTracker() {
   const isClosed = selectedChain?.status === "tamamlandi" || selectedChain?.status === "reddedildi";
 
   return (
-    <div className="iz-shell">
-      <header className="iz-topbar">
-        <div className="iz-brand">
-          <span className="iz-mark">K</span>
-          <div>
-            <h1>Çağrı &amp; Süreç İzleme Merkezi</h1>
-            <small>Bağlantı noktası → Alan kişi → Veren kişi → Kabul eden → Onay / Aktarım zinciri</small>
-          </div>
+    <CorporateShell
+      activePath="/izleme"
+      moduleTitle="Süreç İzleme"
+      badgeText="Çağrı & Zincir"
+      subtitle="Bağlantı noktası → Alan kişi → Veren kişi → Kabul eden → Onay / Aktarım zinciri"
+    >
+      <div className="iz-shell">
+        <div className="iz-emergency" role="note">
+          <span>{snap?.emergencyNotice ?? "Bu kanal acil sağlık hizmeti değildir. Tıbbi acil durumda hemen 112'yi arayın."}</span>
+          <span>Sistem klinik karar vermez; yalnızca operasyonel süreç izleme yürütülür.</span>
         </div>
-        <nav className="iz-nav" aria-label="Kurumsal modüller">
-          <Link href="/merkez">Operasyon Merkezi</Link>
-          <Link href="/izleme" className="active">Süreç İzleme</Link>
-          <Link href="/sks-kalite">SKS &amp; Kalite</Link>
-          <Link href="/varliklar">Varlık &amp; Zimmet</Link>
-          <Link href="/kodlar">Renkli Kodlar</Link>
-        </nav>
-      </header>
 
-      <div className="iz-emergency" role="note">
-        <span>{snap?.emergencyNotice ?? "Bu kanal acil sağlık hizmeti değildir. Tıbbi acil durumda hemen 112'yi arayın."}</span>
-        <span>Sistem klinik karar vermez; yalnızca operasyonel süreç izleme yürütülür.</span>
-      </div>
+        <main className="iz-main">
+          {feedback && (
+            <div className={`iz-alert ${feedback.kind}`} role="status">
+              {feedback.text}
+            </div>
+          )}
 
-      <main className="iz-main">
-        {feedback && (
-          <div className={`iz-alert ${feedback.kind}`} role="status">
-            {feedback.text}
-          </div>
-        )}
+          <section className="iz-kpis" aria-label="Süreç özeti">
+            <div className="iz-kpi"><b>{kpis.acik}</b><span>Kabul Bekleyen</span></div>
+            <div className="iz-kpi"><b>{kpis.islemde}</b><span>İşlemde</span></div>
+            <div className={`iz-kpi ${kpis.breached > 0 ? "warn" : ""}`}><b>{kpis.breached}</b><span>Hedef Süre (SLA) Aşımı</span></div>
+            <div className="iz-kpi"><b>{kpis.tamamlandi}</b><span>Tamamlanan</span></div>
+          </section>
 
-        <section className="iz-kpis" aria-label="Süreç özeti">
-          <div className="iz-kpi"><b>{kpis.acik}</b><span>Kabul Bekleyen</span></div>
-          <div className="iz-kpi"><b>{kpis.islemde}</b><span>İşlemde</span></div>
-          <div className={`iz-kpi ${kpis.breached > 0 ? "warn" : ""}`}><b>{kpis.breached}</b><span>Hedef Süre (SLA) Aşımı</span></div>
-          <div className="iz-kpi"><b>{kpis.tamamlandi}</b><span>Tamamlanan</span></div>
-        </section>
+          <section className="iz-matrix-card" aria-labelledby="automation-matrix-heading">
+            <div className="iz-matrix-head">
+              <div>
+                <h2 id="automation-matrix-heading">Otomasyon Bağlantı Matrisi &amp; Verimlilik KPI&apos;ları</h2>
+                <p className="iz-sub">
+                  Klinik dışı 4 temel hastane operasyon zincirinin hedef süreleri (SLA), otomatik modül geçişleri ve eskalasyon noktaları.
+                </p>
+              </div>
+              <span className="iz-matrix-badge">Klinik Karar Yok · Yalnız Süreç Otomasyonu</span>
+            </div>
+
+            <div className="iz-eff-kpis" aria-label="Canlı verimlilik göstergeleri">
+              <div className="iz-eff-kpi">
+                <small>SLA Uyumu</small>
+                <b>%{efficiencyKpis.slaCompliancePct}</b>
+                <span>{efficiencyKpis.totalChains} izlenen zincir</span>
+              </div>
+              <div className="iz-eff-kpi">
+                <small>Ort. Kabul Süresi</small>
+                <b>{efficiencyKpis.avgAcceptMinutes !== null ? `${efficiencyKpis.avgAcceptMinutes} dk` : "—"}</b>
+                <span>Yönlendirme → Kabul</span>
+              </div>
+              <div className="iz-eff-kpi">
+                <small>Ort. Adım Bekleme</small>
+                <b>{efficiencyKpis.avgHopWaitMinutes !== null ? `${efficiencyKpis.avgHopWaitMinutes} dk` : "—"}</b>
+                <span>Birimler arası aktarım</span>
+              </div>
+              <div className={`iz-eff-kpi ${efficiencyKpis.activeEscalations > 0 ? "warn" : ""}`}>
+                <small>Aktif Eskalasyon</small>
+                <b>{efficiencyKpis.activeEscalations}</b>
+                <span>Tamamlanan: {efficiencyKpis.completedCount}</span>
+              </div>
+              <div className="iz-eff-kpi">
+                <small>Darboğaz Birim</small>
+                <b>{efficiencyKpis.bottleneckUnit ? efficiencyKpis.bottleneckUnit.unitCode : "—"}</b>
+                <span>
+                  {efficiencyKpis.bottleneckUnit
+                    ? `${efficiencyKpis.bottleneckUnit.unitName} · ${efficiencyKpis.bottleneckUnit.avgWaitMinutes} dk`
+                    : "Bekleyen darboğaz yok"}
+                </span>
+              </div>
+            </div>
+
+            <div className="iz-chains-matrix" role="list" aria-label="Operasyonel otomasyon zincirleri">
+              {OPERATIONAL_AUTOMATION_CHAINS.map((flow) => (
+                <article key={flow.id} className="iz-flow-card" role="listitem">
+                  <div className="iz-flow-top">
+                    <span className="iz-flow-code">{flow.code}</span>
+                    <h3>{flow.title}</h3>
+                    <span className="iz-flow-sla">{flow.totalSlaLabel}</span>
+                  </div>
+
+                  <div className="iz-flow-formula" aria-label="Süreç formülü">
+                    <Link href={flow.triggerPath} className="iz-flow-node trigger">
+                      <strong>Tetikleyici</strong>
+                      <span>{flow.trigger}</span>
+                    </Link>
+                    {flow.steps.map((step, index) => (
+                      <div key={`${flow.id}-${index}`} className="iz-flow-step-wrap">
+                        <span className="iz-flow-arrow" aria-hidden="true">→</span>
+                        <Link href={step.targetPath ?? flow.nextAutoLinkPath} className="iz-flow-node">
+                          <strong>{step.unitCode} · {step.slaLabel}</strong>
+                          <span>{step.label}</span>
+                        </Link>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="iz-flow-foot">
+                    <span>Eskalasyon: <b>{flow.escalationTarget}</b></span>
+                    <Link href={flow.nextAutoLinkPath} className="iz-flow-jump">
+                      {flow.nextAutoLinkLabel} →
+                    </Link>
+                  </div>
+                </article>
+              ))}
+            </div>
+          </section>
 
         <div className="iz-grid">
           <section className="iz-card" aria-labelledby="intake-heading">
@@ -606,7 +684,8 @@ export default function ChainTracker() {
             </div>
           </section>
         </div>
-      </main>
-    </div>
+        </main>
+      </div>
+    </CorporateShell>
   );
 }

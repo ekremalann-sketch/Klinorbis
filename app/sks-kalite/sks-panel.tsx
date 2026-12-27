@@ -1,8 +1,8 @@
 "use client";
 
-import Link from "next/link";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import type { WasteTimerInfo } from "../../lib/sks-operations";
+import CorporateShell from "../corporate-shell";
 import "./sks.css";
 
 type SksCheck = {
@@ -178,25 +178,14 @@ export default function SksPanel() {
   const units = data?.units ?? [];
 
   return (
-    <div className="sks-shell">
-      <header className="sks-topbar">
-        <div className="sks-brand">
-          <span className="sks-mark">K</span>
-          <div>
-            <h1>SKS Periyodik Kontroller, Tıbbi Atık &amp; Kalite</h1>
-            <small>Sağlıkta Kalite Standartları (SKS) · Görevler Ayrılığı (SoD) ve Değişmez Denetim İzi</small>
-          </div>
-        </div>
-        <nav className="sks-nav" aria-label="Kurumsal modüller">
-          <Link href="/merkez">Operasyon Merkezi</Link>
-          <Link href="/izleme">Süreç İzleme</Link>
-          <Link href="/sks-kalite" className="active">SKS &amp; Kalite</Link>
-          <Link href="/varliklar">Varlık &amp; Zimmet</Link>
-          <Link href="/kodlar">Renkli Kodlar</Link>
-        </nav>
-      </header>
-
-      <main className="sks-main">
+    <CorporateShell
+      activePath="/sks-kalite"
+      moduleTitle="SKS & Kalite"
+      badgeText="SKS · SoD"
+      subtitle="Sağlıkta Kalite Standartları (SKS) · Görevler Ayrılığı (SoD) ve Değişmez Denetim İzi"
+    >
+      <div className="sks-shell">
+        <main className="sks-main">
         {feedback && (
           <div className={`sks-alert ${feedback.kind}`} role="status">
             {feedback.text}
@@ -693,7 +682,8 @@ export default function SksPanel() {
             </section>
           </div>
         )}
-      </main>
-    </div>
+        </main>
+      </div>
+    </CorporateShell>
   );
 }

@@ -5,6 +5,7 @@ import test from "node:test";
 import { browserJson, createD1, loadRoute, ORIGIN, setRuntime } from "./helpers/route-harness.mjs";
 
 const guided = await loadRoute("lib/guided-intake.ts");
+const flowAnalytics = await loadRoute("lib/flow-analytics.ts");
 const sksLib = await loadRoute("lib/sks-operations.ts");
 const intakeRoute = await loadRoute("app/api/intake/route.ts");
 const sksRoute = await loadRoute("app/api/sks/route.ts");
@@ -322,4 +323,71 @@ test("SKS modülü: 48s/168s tıbbi atık sayacı, periyodik kontrol & doküman 
   } finally {
     sqlite.close();
   }
+});
+
+test("flow-analytics: 4 klinik dışı otomasyon zinciri ve canlı verimlilik KPI hesaplaması", () => {
+  assert.equal(flowAnalytics.OPERATIONAL_AUTOMATION_CHAINS.length, 4);
+  const paths = new Set(flowAnalytics.OPERATIONAL_AUTOMATION_CHAINS.map((c) => c.nextAutoLinkPath));
+  assert.deepEqual(paths, new Set(["/yatak", "/varliklar", "/sks-kalite", "/kodlar"]));
+  for (const chain of flowAnalytics.OPERATIONAL_AUTOMATION_CHAINS) {
+    assert.equal(chain.clinicalDecision, false);
+    assert.ok(chain.steps.length >= 2);
+    assert.ok(chain.escalationTarget.length >= 3);
+  }
+
+  // Boş veri seti güvenli varsayılanları döner.
+  const emptyKpis = flowAnalytics.computeFlowEfficiencyKpis([]);
+  assert.equal(emptyKpis.totalChains, 0);
+  assert.equal(emptyKpis.slaCompliancePct, 100);
+  assert.equal(emptyKpis.avgAcceptMinutes, null);
+  assert.equal(emptyKpis.avgHopWaitMinutes, null);
+  assert.equal(emptyKpis.activeEscalations, 0);
+  assert.equal(emptyKpis.completedCount, 0);
+  assert.equal(emptyKpis.bottleneckUnit, null);
+
+  // Sentetik zincir verisiyle ortalama kabul, adım bekleme, SLA uyumu ve darboğaz birim hesabı.
+  const now = Date.now();
+  const sampleChains = [
+    {
+      status: "tamamlandi",
+      slaBreached: false,
+      currentUnitCode: "TKH",
+      currentUnitName: "Teknik Hizmetler",
+      createdAt: now - 3_600_000,
+      updatedAt: now - 1_800_000,
+      hops: [
+        { action: "alindi", fromUnitCode: "CAG", fromUnitName: "Çağrı", toUnitCode: "CAG", toUnitName: "Çağrı", durationSec: 0, createdAt: now - 3_600_000 },
+        { action: "yonlendirildi", fromUnitCode: "CAG", fromUnitName: "Çağrı", toUnitCode: "TKH", toUnitName: "Teknik Hizmetler", durationSec: 120, createdAt: now - 3_480_000 },
+        { action: "kabul_edildi", fromUnitCode: "TKH", fromUnitName: "Teknik Hizmetler", toUnitCode: "TKH", toUnitName: "Teknik Hizmetler", durationSec: 360, createdAt: now - 3_120_000 },
+        { action: "tamamlandi", fromUnitCode: "TKH", fromUnitName: "Teknik Hizmetler", toUnitCode: "TKH", toUnitName: "Teknik Hizmetler", durationSec: 600, createdAt: now - 2_520_000 },
+      ],
+    },
+    {
+      status: "islemde",
+      slaBreached: true,
+      currentUnitCode: "BMD",
+      currentUnitName: "Biyomedikal",
+      createdAt: now - 5_400_000,
+      updatedAt: now - 600_000,
+      hops: [
+        { action: "alindi", fromUnitCode: "CAG", fromUnitName: "Çağrı", toUnitCode: "CAG", toUnitName: "Çağrı", durationSec: 0, createdAt: now - 5_400_000 },
+        { action: "yonlendirildi", fromUnitCode: "CAG", fromUnitName: "Çağrı", toUnitCode: "BMD", toUnitName: "Biyomedikal", durationSec: 180, createdAt: now - 5_220_000 },
+        { action: "kabul_edildi", fromUnitCode: "BMD", fromUnitName: "Biyomedikal", toUnitCode: "BMD", toUnitName: "Biyomedikal", durationSec: 1_200, createdAt: now - 4_020_000 },
+      ],
+    },
+  ];
+
+  const kpis = flowAnalytics.computeFlowEfficiencyKpis(sampleChains);
+  assert.equal(kpis.totalChains, 2);
+  assert.equal(kpis.completedCount, 1);
+  assert.equal(kpis.activeEscalations, 1);
+  assert.equal(kpis.slaCompliancePct, 50);
+  // Kabul süreleri: 360sn (6 dk) ve 1200sn (20 dk) => ortalama 13 dk
+  assert.equal(kpis.avgAcceptMinutes, 13);
+  // Adım süreleri: 120, 360, 600, 180, 1200 => toplam 2460sn / 5 = 492sn = 8.2 dk
+  assert.equal(kpis.avgHopWaitMinutes, 8.2);
+  // Darboğaz birim BMD: (180 + 1200) / 2 = 690sn = 11.5 dk > TKH (360sn = 6 dk)
+  assert.equal(kpis.bottleneckUnit?.unitCode, "BMD");
+  assert.equal(kpis.bottleneckUnit?.avgWaitMinutes, 11.5);
+  assert.equal(kpis.bottleneckUnit?.openCount, 1);
 });

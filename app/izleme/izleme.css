@@ -546,6 +546,12 @@
   .iz-kpis {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+  .iz-eff-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .iz-chains-matrix {
+    grid-template-columns: 1fr;
+  }
 }
 
 @media (max-width: 640px) {
@@ -555,4 +561,218 @@
   .iz-channels {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+  .iz-eff-kpis {
+    grid-template-columns: 1fr;
+  }
 }
+
+.iz-matrix-card {
+  background: var(--ui-paper);
+  border: 1px solid var(--ui-line);
+  border-radius: 14px;
+  padding: 20px;
+  display: grid;
+  gap: 16px;
+  box-shadow: 0 4px 18px color-mix(in srgb, var(--ui-brand) 6%, transparent);
+}
+
+.iz-matrix-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.iz-matrix-head h2 {
+  margin: 0 0 4px;
+  font-size: 1.08rem;
+  color: var(--ui-brand);
+}
+
+.iz-matrix-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  background: color-mix(in srgb, var(--ui-action) 12%, var(--ui-paper));
+  color: var(--ui-action);
+  border: 1px solid color-mix(in srgb, var(--ui-action) 30%, var(--ui-line));
+}
+
+.iz-eff-kpis {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.iz-eff-kpi {
+  background: var(--ui-surface);
+  border: 1px solid var(--ui-line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: grid;
+  gap: 4px;
+}
+
+.iz-eff-kpi.warn {
+  background: hsl(38 100% 96%);
+  border-color: hsl(36 82% 72%);
+}
+
+.iz-eff-kpi small {
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--ui-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.iz-eff-kpi b {
+  font-size: 1.32rem;
+  color: var(--ui-brand);
+  line-height: 1.15;
+}
+
+.iz-eff-kpi.warn b {
+  color: hsl(18 76% 36%);
+}
+
+.iz-eff-kpi span {
+  font-size: 0.76rem;
+  color: var(--ui-muted);
+}
+
+.iz-chains-matrix {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.iz-flow-card {
+  border: 1px solid var(--ui-line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--ui-surface) 60%, var(--ui-paper));
+  padding: 14px;
+  display: grid;
+  gap: 12px;
+}
+
+.iz-flow-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.iz-flow-code {
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--ui-brand);
+  color: var(--ui-paper);
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+}
+
+.iz-flow-top h3 {
+  margin: 0;
+  font-size: 0.92rem;
+  color: var(--ui-brand);
+  flex: 1;
+}
+
+.iz-flow-sla {
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--ui-action);
+  background: color-mix(in srgb, var(--ui-action) 10%, var(--ui-paper));
+  padding: 3px 8px;
+  border-radius: 999px;
+}
+
+.iz-flow-formula {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.iz-flow-step-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.iz-flow-arrow {
+  color: var(--ui-muted);
+  font-weight: 700;
+}
+
+.iz-flow-node {
+  display: grid;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--ui-paper);
+  border: 1px solid var(--ui-line);
+  text-decoration: none;
+  color: var(--ui-text);
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.iz-flow-node.trigger {
+  border-left: 3px solid var(--ui-focus);
+}
+
+.iz-flow-node:hover {
+  border-color: var(--ui-focus);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--ui-focus) 14%, transparent);
+}
+
+.iz-flow-node:focus-visible {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: 2px;
+}
+
+.iz-flow-node strong {
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ui-muted);
+}
+
+.iz-flow-node span {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--ui-brand);
+}
+
+.iz-flow-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px dashed var(--ui-line);
+  font-size: 0.78rem;
+  color: var(--ui-muted);
+}
+
+.iz-flow-foot b {
+  color: var(--ui-text);
+}
+
+.iz-flow-jump {
+  color: var(--ui-focus);
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.iz-flow-jump:hover {
+  text-decoration: underline;
+}
+
