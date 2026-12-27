@@ -1,6 +1,6 @@
 import {turnaround} from './bed-turnaround';
 import {TRANSPORT_MODES,URGENCY,DELAY_REASONS,transportLate} from './coord-rules';
-import {parseBedList} from './bed-import';
+import {BED_ID,parseBedList} from './bed-import';
 import { SecurityError, type RequestActor } from './security';
 import { sha256 } from './security';
 import { automationStopped } from './automation-policy';
@@ -10,8 +10,9 @@ export const TRANSPORT_HOLD_MS = 30 * 60_000;
 // Yatak ayrılı kalan transport durumları. 'offered': hedef birimin kararı bekleniyor.
 // 'declined': hedef birim gerekçeyle reddetti; ayırma kalktı, talep yeni hedefle tekrar teklif edilir veya iptal edilir.
 const HOLD_STATUSES = ['offered','queued','accepted'];
-// Hedef birim kararı: operasyon yöneticisi veya hedef yatağın birim yöneticisi isterse kabul kendiliğinden kaydedilir.
-const targetAuthority = (actor: RequestActor, targetUnit: string) => admin(actor) || (actor.role === 'unit_manager' && actor.unitCodes.includes(targetUnit));
+// Hedef birim kararı: operasyon yöneticisi veya hedef yatağın birim sorumlusu/hekimi.
+const targetAuthority = (actor: RequestActor, targetUnit: string) => admin(actor) || (['unit_manager', 'clinician'].includes(actor.role) && actor.unitCodes.includes(targetUnit));
+const autoAcceptAuthority = (actor: RequestActor, targetUnit: string) => admin(actor) || (actor.role === 'unit_manager' && actor.unitCodes.includes(targetUnit));
 function decision(tenant: string, job: string, round: number, kind: string, target: string, actor: RequestActor, reason: string | null, at: number) {
  return q('INSERT INTO simops_transfer_decisions(tenant,job,round,decision,target,actor,reason,at) VALUES(?,?,?,?,?,?,?,?)', tenant, job, round, kind, target, actor.email, reason, at);
 }
@@ -125,12 +126,28 @@ export async function coordView(actor:RequestActor,tenant:string){
   const bedOpen=await rows<Job>("SELECT * FROM simops_jobs WHERE tenant=? AND (bed IN ("+ph+") OR target IN ("+ph+")) AND status NOT IN ('done','cancelled') ORDER BY created_at DESC, id",tenant,...visibleBedIds,...visibleBedIds);
   for(const bj of bedOpen)if(!open.some(job=>job.id===bj.id))open.push(bj);
  }
+ const now=Date.now();
+ // B-7 (UT 6): İşlerim üzerinden açılan hasta/numune taşıma talepleri /tasima ekranında aynı iş olarak görünür.
+ if(admin(actor)||unitCodes.includes('ULS')){
+  const reqRows=await rows<{ref:string;type_code:string;location:string|null;target_location:string|null;note:string|null;requester_email:string;created_at:number;task_status:string;assigned_user:string|null;updated_at:number}>(
+   "SELECT r.task_reference AS ref,r.type_code,r.location,r.target_location,r.note,r.requester_email,r.created_at,t.status AS task_status,t.assigned_user,t.updated_at FROM service_requests r JOIN operational_tasks t ON t.reference=r.task_reference WHERE r.unit_code='ULS' AND r.status='open' AND t.status NOT IN ('completed','cancelled') ORDER BY r.created_at DESC LIMIT 100"
+  ).catch(()=>[]);
+  for(const rr of reqRows){
+   if(open.some(j=>j.id===rr.ref))continue;
+   const mappedStatus=rr.task_status==='in_progress'?'active':rr.task_status==='accepted'?'accepted':'queued';
+   open.push({
+    tenant,id:rr.ref,kind:'transport',bed:rr.location||'Birim',target:rr.target_location||'Hedef birim',unit:'ULS',
+    status:mappedStatus,owner:rr.assigned_user,authority:rr.requester_email,patient:null,
+    reason:rr.note||rr.type_code,version:1,created_at:Number(rr.created_at)||now,updated_at:Number(rr.updated_at)||now,
+    transport_mode:rr.type_code==='numune-tasima'?'numune':'tekerlekli',urgency:'planli',isolation:0,canAct:true,
+   });
+  }
+ }
  const visibleTransfers=open.filter(job=>job.kind==='transport').map(job=>job.id);
  const transferDecisions=visibleTransfers.length?await rows<{job:string;round:number;decision:string;target:string;reason:string|null;at:number}>("SELECT job,round,decision,target,reason,at FROM simops_transfer_decisions WHERE tenant=? AND job IN ("+visibleTransfers.map(()=>'?').join(',')+") ORDER BY job,round,at",tenant,...visibleTransfers):[];
- const now=Date.now();
  const jobs=[...open,...closed].map(job=>{
   const canAct=admin(actor)||unitCodes.includes(job.unit);
-  const expired=job.kind==='transport'&&HOLD_STATUSES.includes(job.status)&&job.created_at<=now-TRANSPORT_HOLD_MS;
+  const expired=job.kind==='transport'&&!job.id.startsWith('TSK-')&&HOLD_STATUSES.includes(job.status)&&job.created_at<=now-TRANSPORT_HOLD_MS;
   return expired?{...job,status:'expired',reason:'Yatak ayırma süresi doldu',canAct}:{...job,canAct};
  });
  const messages=admin(actor)?await rows<Message>('SELECT * FROM simops_messages WHERE tenant=? ORDER BY received_at DESC LIMIT 100',tenant):[];
@@ -167,7 +184,7 @@ export function validateIncoming(raw:unknown):Incoming{
  const b=raw as Record<string,unknown>,allowed=['id','bed','kind','sourceVersion','observedAt','authority','synthetic'];
  if(Object.keys(b).some(k=>!allowed.includes(k)))fail('FIELD_NOT_ALLOWED','İzin verilmeyen alan: ham HBYS veya kişisel veri kabul edilmez.',422);
  if(b.synthetic!==true)fail('REAL_DATA_DISABLED','Gerçek verili HBYS bağlantısı kapalı.',403);
- if(typeof b.id!=='string'||!/^SIM-EVT-[A-Z0-9-]{1,60}$/.test(b.id)||typeof b.bed!=='string'||!/^YTK-SIM-\d{3}$/.test(b.bed)||typeof b.authority!=='string'||!/^YTKL-SIM-[A-Z0-9-]{1,40}$/.test(b.authority))fail('SYNTHETIC_REQUIRED','Yalnız kurgusal olay, yatak ve yetki kodu kabul edilir.',422);
+ if(typeof b.id!=='string'||!/^SIM-EVT-[A-Z0-9-]{1,60}$/.test(b.id)||typeof b.bed!=='string'||!BED_ID.test(b.bed)||typeof b.authority!=='string'||!/^YTKL-SIM-[A-Z0-9-]{1,40}$/.test(b.authority))fail('SYNTHETIC_REQUIRED','Yalnız kurgusal olay, yatak ve yetki kodu kabul edilir.',422);
  if(!['discharge.recorded','departure.confirmed','occupancy.confirmed','cancel','correction'].includes(String(b.kind)))fail('UNKNOWN_EVENT','Olay eşlemesi bulunamadı.',422);
  if(!Number.isSafeInteger(b.sourceVersion)||Number(b.sourceVersion)<1||!Number.isSafeInteger(b.observedAt)||Number(b.observedAt)>Date.now()+60000||Number(b.observedAt)<Date.now()-30*86400000)fail('INVALID_SOURCE_TIME','Kaynak sürümü veya zamanı geçersiz.',422);
  return b as Incoming;
@@ -224,7 +241,40 @@ export async function markDeparted(actor:RequestActor,tenant:string,bedId:string
  const r=await processMessage(actor,tenant,m!);await log(tenant,actor,'bed.departed',b!.id).run();return r;
 }
 export async function retryCoord(actor:RequestActor,tenant:string,id:string){await coordScope(actor,tenant);if(!admin(actor))fail('MANAGER_REQUIRED','Yeniden deneme yetkisi yok.',403);await writable();const m=await q('SELECT * FROM simops_messages WHERE tenant=? AND id=?',tenant,id).first<Message>();if(!m||m.status!=='quarantine')fail('RETRY_UNAVAILABLE','Yalnız karantinadaki olay yeniden denenebilir.');if(m.attempts>=5)fail('RETRY_LIMIT','En fazla beş deneme; eşleme teknik yönetici tarafından incelenmeli.');return processMessage(actor,tenant,m,true);}
-export async function transitionCoord(actor:RequestActor,tenant:string,id:string,version:number,action:string,confirmation?:unknown){await coordScope(actor,tenant);await writable();const j=await q('SELECT * FROM simops_jobs WHERE tenant=? AND id=?',tenant,id).first<Job>();if(!j)fail('NOT_FOUND','Görev bulunamadı.',404);if(!admin(actor)&&!actor.unitCodes.includes(j.unit))fail('UNIT_DENIED','Bu birimin görevi değil.',403);if(['privacy_officer','security_officer'].includes(actor.role))fail('WRITER_REQUIRED','Operasyon yazma yetkisi yok.',403);
+export async function transitionCoord(actor:RequestActor,tenant:string,id:string,version:number,action:string,confirmation?:unknown){await coordScope(actor,tenant);await writable();
+ if(id.startsWith('TSK-')){
+  if(!admin(actor)&&!actor.unitCodes.includes('ULS'))fail('UNIT_DENIED','Bu birimin görevi değil.',403);
+  if(['privacy_officer','security_officer'].includes(actor.role))fail('WRITER_REQUIRED','Operasyon yazma yetkisi yok.',403);
+  const reqTask=await q("SELECT r.reference AS req_ref,r.target_location,t.reference,t.status,t.assigned_user FROM service_requests r JOIN operational_tasks t ON t.reference=r.task_reference WHERE r.task_reference=? AND r.unit_code='ULS' AND r.status='open'",id).first<{req_ref:string;target_location:string|null;reference:string;status:string;assigned_user:string|null}>();
+  if(!reqTask)fail('NOT_FOUND','Görev bulunamadı.',404);
+  if(reqTask.assigned_user&&reqTask.assigned_user!==actor.email)fail('OWNER_REQUIRED','Görev başka personelde.');
+  const now=Date.now();
+  if(action==='accept'){
+   if(reqTask.status!=='queued')fail('INVALID_TRANSITION','Bu adım sırası geçersiz.');
+   await batch([...guard("SELECT 1 FROM operational_tasks WHERE reference=? AND status='queued' AND assigned_user IS NULL",[id]),q("UPDATE operational_tasks SET status='accepted',assigned_user=?,accepted_at=?,updated_at=? WHERE reference=?",actor.email,now,now,id),log(tenant,actor,'request.transport.accept',id)]);
+   return {id,status:'accepted'};
+  }
+  if(action==='start'){
+   if(reqTask.status!=='accepted')fail('INVALID_TRANSITION','Bu adım sırası geçersiz.');
+   await batch([...guard("SELECT 1 FROM operational_tasks WHERE reference=? AND status='accepted' AND assigned_user=?",[id,actor.email]),q("UPDATE operational_tasks SET status='in_progress',updated_at=? WHERE reference=?",now,id),log(tenant,actor,'request.transport.start',id)]);
+   return {id,status:'active'};
+  }
+  if(action==='deliver'){
+   if(reqTask.status!=='in_progress')fail('INVALID_TRANSITION','Bu adım sırası geçersiz.');
+   const c=confirmation as Record<string,unknown>|undefined;
+   const expectedTarget=reqTask.target_location||'Hedef birim';
+   if(!c||c.target!==expectedTarget||c.twoIdentifiersVerified!==true||c.receiverConfirmed!==true||typeof c.receiver!=='string'||!/^PRS-SIM-[A-Z0-9-]{1,30}$/.test(c.receiver)||c.receiver===actor.email)fail('DELIVERY_CONFIRMATION','Doğru hedef, iki kimlik unsurunun kurum prosedürüyle doğrulanması ve alıcı teslim onayı gerekli.',422);
+   await batch([
+    ...guard("SELECT 1 FROM operational_tasks WHERE reference=? AND status='in_progress' AND assigned_user=?",[id,actor.email]),
+    q("UPDATE operational_tasks SET status='completed',updated_at=? WHERE reference=?",now,id),
+    q("UPDATE service_requests SET status='done',done_at=? WHERE reference=? AND status='open'",now,reqTask.req_ref),
+    log(tenant,actor,'request.transport.deliver',id),
+   ]);
+   return {id,status:'done'};
+  }
+  fail('INVALID_TRANSITION','Bu adım sırası geçersiz.',400);
+ }
+ const j=await q('SELECT * FROM simops_jobs WHERE tenant=? AND id=?',tenant,id).first<Job>();if(!j)fail('NOT_FOUND','Görev bulunamadı.',404);if(!admin(actor)&&!actor.unitCodes.includes(j.unit))fail('UNIT_DENIED','Bu birimin görevi değil.',403);if(['privacy_officer','security_officer'].includes(actor.role))fail('WRITER_REQUIRED','Operasyon yazma yetkisi yok.',403);
  if(j.version!==version)fail('CONFLICT','Görev başka işlemle değişti.');if(j.owner&&j.owner!==actor.email&&!['inspect','rework','cancel','handoff.accept'].includes(action))fail('OWNER_REQUIRED','Görev başka personelde.');
  const steps:Record<string,Record<string,string>>={cleaning:{accept:'accepted',start:'active',complete:'check',inspect:'done',rework:'active'},transport:{accept:'accepted',start:'active',deliver:'done'}};
  const prior:Record<string,string[]>={accept:['queued'],start:['accepted'],complete:['active'],inspect:['check'],rework:['check'],deliver:['active']};const kindSteps=Object.hasOwn(steps,j.kind)?steps[j.kind]:undefined;if(!kindSteps||!Object.hasOwn(kindSteps,action)||!Object.hasOwn(prior,action))fail('INVALID_TRANSITION','Bu adım sırası geçersiz.',400);const next=kindSteps![action];if(!prior[action].includes(j.status))fail('INVALID_TRANSITION','Bu adım sırası geçersiz.');
@@ -295,7 +345,7 @@ export async function reserveTransport(actor:RequestActor,tenant:string,raw:Reco
  const beds=await rows<Bed>('SELECT * FROM simops_beds WHERE tenant=? AND id IN(?,?)',tenant,raw.bed,raw.target),source=beds.find(b=>b.id===raw.bed),target=beds.find(b=>b.id===raw.target);
  if(!source||!target||source.id===target.id||source.physical!=='occupied'||source.review||!bedReady(target))fail('BED_UNAVAILABLE','Kaynak dolu ve hedefsiz inceleme yok; hedef doğrulanmış hazır yatak olmalı.');if(!admin(actor)&&!actor.unitCodes.includes(source.unit))fail('UNIT_DENIED','Kaynak birim yetkiniz yok.',403);
  const mode=String(raw.mode??''),urgency=String(raw.urgency??'planli');if(!(Object.hasOwn(TRANSPORT_MODES, mode)))fail('MODE_REQUIRED','Taşıma şeklini seçin.',422);if(!(Object.hasOwn(URGENCY, urgency)))fail('URGENCY_INVALID','Planlı veya acil seçin.',422);const isolation=raw.isolation===true?1:0;
- const auto=targetAuthority(actor,target.unit);
+ const auto=autoAcceptAuthority(actor,target.unit);
  const id=`SIM-TRN-${crypto.randomUUID().slice(0,8)}`,now=Date.now();
  const notifSt=auto
   ?notifyStatements(await coordUnitRecipients(tenant,'ULS'),{kind:'transport',title:'Yeni hasta taşıma görevi',detail:`${source.id} → ${target.id} taşıma bekliyor · ${id}`,path:`/tasima?yatak=${source.id}`,key:`simops:transport:${tenant}:${id}:r1`},now)
@@ -316,7 +366,9 @@ export async function decideTransfer(actor: RequestActor, tenant: string, id: st
  const j = await q("SELECT * FROM simops_jobs WHERE tenant=? AND id=? AND kind='transport'", tenant, id).first<Job>();
  if (!j || !j.target) fail('NOT_FOUND', 'Transfer bulunamadı.', 404);
  const target = await q('SELECT unit FROM simops_beds WHERE tenant=? AND id=?', tenant, j.target).first<{unit:string}>();
- if (!target || !targetAuthority(actor, target.unit)) fail('TARGET_AUTHORITY_REQUIRED', 'Transferi hedef birimin yöneticisi veya operasyon yöneticisi kabul eder.', 403);
+ if (!target || !targetAuthority(actor, target.unit)) fail('TARGET_AUTHORITY_REQUIRED', 'Transferi hedef birimin sorumlusu, hekimi veya operasyon yöneticisi yanıtlar.', 403);
+ const latestOffer = await q("SELECT actor FROM simops_transfer_decisions WHERE tenant=? AND job=? AND decision='offered' ORDER BY round DESC, at DESC LIMIT 1", tenant, id).first<{actor:string}>();
+ if (latestOffer && latestOffer.actor === actor.email) fail('REQUESTER_CANNOT_DECIDE', 'Transfer teklifini oluşturan kişi kendi teklifini yanıtlayamaz.', 403);
  if (j.version !== version) fail('CONFLICT', 'Transfer başka işlemle değişti.');
  if (j.status !== 'offered') fail('INVALID_TRANSITION', 'Bu transfer hedef birim kararı beklemiyor.');
  const now = Date.now();
@@ -351,7 +403,7 @@ export async function reofferTransfer(actor: RequestActor, tenant: string, id: s
  if (j.version !== version) fail('CONFLICT', 'Transfer başka işlemle değişti.');
  if (j.status !== 'declined') fail('INVALID_TRANSITION', 'Yalnız hedef birimin reddettiği transfer yeniden teklif edilir.');
  if (!target || target.id === source.id || target.id === j.target || !bedReady(target)) fail('BED_UNAVAILABLE', 'Yeni hedef, reddedilen yataktan farklı ve doğrulanmış hazır olmalı.');
- const now = Date.now(), auto = targetAuthority(actor, target.unit);
+ const now = Date.now(), auto = autoAcceptAuthority(actor, target.unit);
  const round = ((await q('SELECT MAX(round) AS r FROM simops_transfer_decisions WHERE tenant=? AND job=?', tenant, id).first<{r:number|null}>())?.r ?? 1) + 1;
  const notifSt = auto
   ? notifyStatements(await coordUnitRecipients(tenant, 'ULS'), { kind: 'transport', title: 'Yeni hasta taşıma görevi', detail: `${source.id} → ${target.id} taşıma bekliyor · ${id}`, path: `/tasima?yatak=${source.id}`, key: `simops:transport:${tenant}:${id}:r${round}` }, now)
@@ -364,6 +416,27 @@ export async function reofferTransfer(actor: RequestActor, tenant: string, id: s
   decision(tenant, id, round, 'offered', target.id, actor, null, now), ...(auto ? [decision(tenant, id, round, 'accepted', target.id, actor, null, now)] : []),
   ...notifSt, log(tenant, actor, 'transport.reoffer', id)]);
  return {id, status: auto ? 'queued' : 'offered'};
+}
+export async function assignCoordJob(actor: RequestActor, tenant: string, id: string, version: number, toEmail: unknown) {
+ await coordScope(actor, tenant); await writable();
+ const j = await q('SELECT * FROM simops_jobs WHERE tenant=? AND id=?', tenant, id).first<Job>();
+ if (!j) fail('NOT_FOUND', 'Görev bulunamadı.', 404);
+ if (!admin(actor) && !(actor.role === 'unit_manager' && actor.unitCodes.includes(j.unit))) fail('MANAGER_REQUIRED', 'Görevi ilgili birim sorumlusu veya operasyon yöneticisi atar.', 403);
+ if (j.version !== version) fail('CONFLICT', 'Görev başka işlemle değişti.');
+ if (j.status !== 'queued') fail('INVALID_TRANSITION', 'Yalnız bekleyen (kuyruktaki) görev atanabilir.');
+ const targetEmail = typeof toEmail === 'string' ? toEmail.trim().toLowerCase() : '';
+ if (!targetEmail) fail('ASSIGNEE_REQUIRED', 'Atanacak personel e-postası gerekli.', 422);
+ const duty = await dutyGuard(tenant, targetEmail, j.unit);
+ const now = Date.now();
+ const notif = notifyStatements([targetEmail], { kind: 'assigned', title: 'Size yeni görev atandı', detail: `${j.bed}${j.target ? ' → ' + j.target : ''} (${j.unit}) · ${j.id}`, path: j.kind === 'transport' ? `/tasima?yatak=${j.bed}` : `/temizlik?yatak=${j.bed}`, key: `simops:assign:${tenant}:${j.id}:v${j.version}` }, now);
+ await batch([
+  ...duty,
+  ...guard("SELECT 1 FROM simops_jobs WHERE tenant=? AND id=? AND version=? AND status='queued'", [tenant, id, version]),
+  q("UPDATE simops_jobs SET status='accepted',owner=?,reason='ASSIGNED_BY_LEADER',version=version+1,updated_at=? WHERE tenant=? AND id=?", targetEmail, now, tenant, id),
+  ...notif,
+  log(tenant, actor, 'job.assign', `${id}:${targetEmail}`),
+ ]);
+ return { id, status: 'accepted', owner: targetEmail };
 }
 export async function cancelTransport(actor: RequestActor, tenant: string, id: string, version: number, reason: unknown) {
  await coordScope(actor, tenant);

@@ -102,8 +102,9 @@ export async function myWork(db: Db, actor: RequestActor, now = new Date()) {
   const handoffs = await db.select().from(taskHandoffs).where(and(eq(taskHandoffs.toEmail, actor.email), eq(taskHandoffs.status, "pending"))).limit(20);
   const handoffTasks = handoffs.length ? await decorate(db, actor, await db.select().from(operationalTasks).where(inArray(operationalTasks.reference, handoffs.map((h) => h.taskReference))), now) : [];
   const faults = await db.select().from(faultReports).where(and(eq(faultReports.reporterEmail, actor.email), inArray(faultReports.status, ["open", "awaiting_confirmation"]))).orderBy(desc(faultReports.createdAt)).limit(20);
+  const chains = await (await import("./chain-tracker")).listChains(db, actor, { status: "open" }, { limit: 50, offset: 0 }).catch(() => []);
   return {
-    mine, available, teamCount: team.length,
+    mine, available, teamCount: team.length, chains,
     handoffs: handoffs.map((h) => ({ id: h.id, task: handoffTasks.find((t) => t.reference === h.taskReference) ?? null, note: h.note })),
     faults: faults.map((f) => ({ reference: f.reference, category: f.category, status: f.status, createdAt: f.createdAt })),
     canReportFault: ["operations_manager", "unit_manager", "clinician", "call_agent"].includes(actor.role),
