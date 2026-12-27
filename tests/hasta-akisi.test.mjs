@@ -222,3 +222,12 @@ await test('yatak panosundan yapılan nakil ziyaretin birimini ve yatağını g�
   }
   assert.deepEqual({ ...row("SELECT care_unit c, bed_id b FROM patient_visits WHERE reference='ZYR-TEST-000001'") }, { c: 'DHL', b: 'DHL-SIM-101' });
 });
+
+await test('eğitim randevusu (training=1) canlı hasta ziyaretinde eşleşmez ve branşı değiştirmez', async () => {
+  sqlite.prepare("INSERT OR IGNORE INTO physicians(code,display_label,unit_code,facility_code,daily_capacity,training) VALUES('KRD-EGT-01','Eğitim Hekimi','KRD','F01',6,1)").run();
+  sqlite.prepare("INSERT INTO appointments(reference,patient_alias,physician_code,unit_code,facility_code,starts_at,status,clinical_priority,allow_other_physician,consent_channels,source,training,created_at,updated_at) VALUES('RDV-EGT-999','HST-SIM-099','KRD-EGT-01','KRD','F01',?,'scheduled',0,0,'[]','Eğitim',1,?,?)").run(now + 3600_000, now, now);
+  const res = await post('kabul', { action: 'open', patientCode: 'HST-SIM-098', entry: 'randevu', appointmentRef: 'RDV-EGT-999', branch: 'ORT', provision: 'alindi' });
+  assert.equal(res.s, 201, 'eğitim randevusu farklı hasta kodu engeline takılmamalı');
+  assert.equal(row('SELECT branch_unit b FROM patient_visits WHERE reference=?', res.d.result.reference).b, 'ORT', 'eğitim randevusunun KRD branşı canlı ziyarete sızmamalı');
+});
+

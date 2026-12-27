@@ -6,6 +6,7 @@ import {
   appointmentChanges, appointments, approvals, facilities, integrationEvents, operationalTasks, patientNotifications, physicianAbsences, physicians,
 } from "../db/schema";
 import { appendAudit, auditStatements, type AuditEntry } from "./audit";
+import { demoEnabled } from "./automation-policy";
 import { findUnit } from "./hospital-units";
 import {
   ABSENCE_REASONS, MAX_ATTEMPTS, OPTION_LABEL, assertSafeMessage, chooseChannel, localDay, planAbsence, renderMessage, sendTime,
@@ -292,6 +293,7 @@ export async function dispatchNotifications(db: Db, actor: { email: string; role
 
 /** Eğitim senaryosu: sentetik hekim ve randevular (gerçek kişi yok; takma kodlar). */
 export async function ensureAppointmentSeed(db: Db) {
+  if (!demoEnabled()) return;
   const [any] = await db.select({ reference: appointments.reference }).from(appointments).limit(1);
   if (any) return;
   const docs = [

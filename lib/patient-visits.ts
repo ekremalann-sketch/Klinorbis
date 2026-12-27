@@ -9,7 +9,7 @@
 //  - Hedef süre ve sorumlu birim kurum ayarıdır (flow_settings). Ayar yoksa süre üretilmez.
 //  - Her yazım ziyaretin okunan sürümünü ön koşul taşır; adım, bildirim, yatak olayı ve denetim kaydı tek işlemdedir.
 import { MAIN_INSTITUTION } from "./institution";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, ne, sql } from "drizzle-orm";
 import type { getDb } from "../db";
 import { appointments, flowSettings, patientVisits, processChains } from "../db/schema";
 import { commitAllWithAudit, isStateConflict, requireRow, type AuditEntry } from "./audit";
@@ -159,7 +159,7 @@ export async function openVisit(db: Db, actor: RequestActor, input: Record<strin
   if (entry === "randevu") {
     appointmentRef = String(input.appointmentRef ?? "").trim().toUpperCase();
     if (!/^[A-Z0-9-]{3,40}$/.test(appointmentRef)) fail(422, "Randevu numarasını girin.", "APPOINTMENT_REQUIRED");
-    const [appt] = await db.select({ unit: appointments.unitCode, status: appointments.status, patient: appointments.patientAlias }).from(appointments).where(eq(appointments.reference, appointmentRef)).limit(1);
+    const [appt] = await db.select({ unit: appointments.unitCode, status: appointments.status, patient: appointments.patientAlias }).from(appointments).where(and(eq(appointments.reference, appointmentRef), ne(appointments.source, "Eğitim"))).limit(1);
     if (appt) {
       if (["cancelled", "completed", "no_show"].includes(appt.status)) fail(409, "Bu randevu iptal edilmiş veya tamamlanmış.", "APPOINTMENT_CLOSED");
       if (appt.patient.trim().toUpperCase() !== patientCode) fail(409, "Bu randevu başka bir hasta koduna ait.", "APPOINTMENT_PATIENT_MISMATCH");
