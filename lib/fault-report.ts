@@ -2,7 +2,7 @@
 // İşin bitişi (teknik ekip akışı kapatır) ile bildirenin kabulü (giderildi / sorun sürüyor) ayrı izlenir.
 import { and, eq } from "drizzle-orm";
 import type { getDb } from "../db";
-import { faultReports } from "../db/schema";
+import { faultReports, playbookRuns } from "../db/schema";
 import { auditStatements } from "./audit";
 import { findUnit } from "./hospital-units";
 import { cleanRunFields, newReference, runBatch, runStatements, stepNotifications } from "./playbook-store";
@@ -12,6 +12,7 @@ import { SecurityError, type RequestActor } from "./security";
 
 type Db = ReturnType<typeof getDb>;
 type Stmt = Parameters<Db["batch"]>[0][number];
+const rawD1 = () => (globalThis as typeof globalThis & { __KLINORBIS_DB?: D1Database }).__KLINORBIS_DB;
 export const FAULT_CATEGORIES: Record<string, { label: string; playbook: string; device: boolean }> = {
   cihaz: { label: "Tıbbi cihaz", playbook: "cihaz-ariza", device: true },
   oda: { label: "Oda / mobilya / tesisat", playbook: "oda-bakim", device: false },
@@ -40,6 +41,12 @@ export async function reportFault(db: Db, actor: RequestActor, input: { category
     ...await stepNotifications(db, runRef, pb, 0, now),
     ...await auditStatements(db, [{ actor: actor.email, action: "fault.reported", resource: reference, detail: `${cat.label} → ${findUnit(pb.steps[0].unitCode).name}` }]),
   ] as Stmt[], "Arıza kaydı açılamadı; tekrar deneyin.");
+  if (fields.deviceCode) {
+    const binding = rawD1();
+    if (binding) {
+      await binding.prepare("UPDATE assets SET status='arizali',updated_at=?,version=version+1 WHERE code=? AND status!='hurda'").bind(now.getTime(), fields.deviceCode).run().catch(() => {});
+    }
+  }
   return { reference, runReference: runRef, routedTo: findUnit(pb.steps[0].unitCode).name, firstStep: pb.steps[0].task };
 }
 
@@ -51,6 +58,13 @@ export async function confirmFault(db: Db, actor: RequestActor, reference: strin
   if (resolved) {
     await db.batch([db.update(faultReports).set({ status: "confirmed", confirmedAt: now }).where(and(eq(faultReports.reference, reference), eq(faultReports.status, "awaiting_confirmation"))),
       ...await auditStatements(db, [{ actor: actor.email, action: "fault.confirmed", resource: reference, detail: "giderildi" }])] as [Stmt, ...Stmt[]]);
+    const [run] = await db.select({ deviceCode: playbookRuns.deviceCode }).from(playbookRuns).where(eq(playbookRuns.reference, f.runReference)).limit(1);
+    if (run?.deviceCode) {
+      const binding = rawD1();
+      if (binding) {
+        await binding.prepare("UPDATE assets SET status='aktif',updated_at=?,version=version+1 WHERE code=? AND status='arizali'").bind(now.getTime(), run.deviceCode).run().catch(() => {});
+      }
+    }
     return { reference, status: "confirmed" };
   }
   const cat = Object.hasOwn(FAULT_CATEGORIES, f.category) ? FAULT_CATEGORIES[f.category] : undefined;

@@ -1,5 +1,7 @@
 .iz-shell {
   min-height: 100vh;
+  max-width: 100%;
+  overflow-x: clip;
   background: var(--ui-surface, #f4f7fa);
   color: var(--ui-text, #172033);
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -783,3 +785,19 @@
   .iz-split { grid-template-columns: minmax(0, 1fr); }
 }
 .iz-actions-panel, .iz-action-box { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+
+@media (max-width: 760px) {
+  .iz-eff-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .iz-chains-matrix { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 480px) {
+  .iz-eff-kpis { grid-template-columns: minmax(0, 1fr); }
+}
+.iz-field, .iz-field select, .iz-field input, .iz-field textarea { min-width: 0; max-width: 100%; box-sizing: border-box; }
+.iz-field select { width: 100%; text-overflow: ellipsis; }
+@media (max-width: 640px) {
+  .iz-main, .iz-card, .iz-form, .iz-form-grid { min-width: 0; max-width: 100%; }
+  .iz-form-grid { grid-template-columns: minmax(0, 1fr) !important; }
+}
+.iz-form, .iz-intake { grid-template-columns: minmax(0, 1fr); min-width: 0; max-width: 100%; }
+.iz-field { grid-template-columns: minmax(0, 1fr); }

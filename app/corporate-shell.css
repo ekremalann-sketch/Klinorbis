@@ -1,5 +1,7 @@
 .cs-shell {
   min-height: 100vh;
+  max-width: 100%;
+  overflow-x: clip;
   background: var(--ui-surface);
   color: var(--ui-text);
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -224,6 +226,8 @@
 
 .cs-body {
   min-width: 0;
+  max-width: 100%;
+  overflow-x: clip;
   display: flex;
   flex-direction: column;
 }

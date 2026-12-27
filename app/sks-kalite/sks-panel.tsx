@@ -206,6 +206,7 @@ export default function SksPanel() {
     >
       <div className="sks-shell">
         <main className="sks-main">
+        <h1 style={{ fontSize: "1.35rem", margin: "0 0 10px" }}>SKS ve Kalite Yönetimi</h1>
         {feedback && (
           <div className={`sks-alert ${feedback.kind}`} role="status">
             {feedback.text}

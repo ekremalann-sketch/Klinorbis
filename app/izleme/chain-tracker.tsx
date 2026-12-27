@@ -247,6 +247,7 @@ export default function ChainTracker() {
         </div>
 
         <main className="iz-main">
+          <h1 style={{ fontSize: "1.35rem", margin: "0 0 10px" }}>Süreç İzleme ve Otomasyon</h1>
           {feedback && (
             <div className={`iz-alert ${feedback.kind}`} role="status">
               {feedback.text}

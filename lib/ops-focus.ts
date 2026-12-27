@@ -57,6 +57,6 @@ export async function opsFocus(db: Db, actor: RequestActor, now = new Date()) {
     items: items.slice(0, 30), counts, unassignedTotal: Number(unassignedTotal), waiting,
     beds: { ...beds, available, reasons: [
       { label: "Dolu", value: beds.occupied }, { label: "Temizlik / kontrol bekliyor", value: beds.cleaning }, { label: "Engelli / inceleme", value: beds.blocked }, { label: "Ayrılmış", value: beds.reserved },
-    ].filter((r) => r.value > 0), source: summary.installed ? "Yatak panosu tek kaynağı (simops_beds)" : "Yatak panosu henüz kurulmadı" },
+    ].filter((r) => r.value > 0), source: summary.installed ? "Yatak panosu tek kaynağı (simops_beds); HBYS bağlı değilse elle güncellenir" : "Yatak panosu kurulmadı; HBYS bağlı değilse elle güncellenir" },
   };
 }
