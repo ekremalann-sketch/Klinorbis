@@ -1,5 +1,6 @@
 // "Birimim": birim sorumlusunun ekranı. Sahipsiz, geciken, devam eden, onay/kontrol bekleyen ve engelli işler;
 // ekip iş yükü ve vardiya uygunluğu. Yalnız sorumlu olunan birimler (operasyon yöneticisi seçili birimi görür).
+import { institutionOf, ownRecord, staffIn } from "./institution";
 import { and, eq, inArray, notInArray, sql } from "drizzle-orm";
 import type { getDb } from "../db";
 import { operationalTasks, staffAccounts, unitMemberships } from "../db/schema";
@@ -20,13 +21,13 @@ export async function myUnit(db: Db, actor: RequestActor, unitCode?: string, now
   const selected = unitCode && units.includes(unitCode) ? unitCode : (actor.role === "operations_manager" ? actor.unitCodes.find((u) => units.includes(u)) || "YTK" : units[0]);
   if (!selected) return { units: [], selected: null, groups: null, people: [] };
   if (actor.role !== "operations_manager" && !actor.unitCodes.includes(selected)) throw new SecurityError(403, "Bu birimin sorumlusu değilsiniz.", "UNIT_ACCESS_DENIED");
-  const rows = await db.select().from(operationalTasks).where(and(eq(operationalTasks.unitCode, selected), notInArray(operationalTasks.status, ["completed", "cancelled", "scheduled"]),
+  const rows = await db.select().from(operationalTasks).where(and(ownRecord(operationalTasks.institution, actor), eq(operationalTasks.unitCode, selected), notInArray(operationalTasks.status, ["completed", "cancelled", "scheduled"]),
     visibleTask())).limit(400);
   const tasks = await myWorkDecorate(db, actor, rows, now);
   const work = tasks.filter((t) => t.status !== "completed");
   const d1 = (globalThis as typeof globalThis & { __KLINORBIS_DB?: D1Database }).__KLINORBIS_DB;
   const bedChecks = d1
-    ? (await d1.prepare("SELECT id, bed, owner, created_at FROM simops_jobs WHERE tenant = COALESCE((SELECT MIN(tenant) FROM simops_members WHERE email = ?), 'SIM-KURUM-A') AND unit = ? AND kind = 'cleaning' AND status = 'check' ORDER BY created_at ASC LIMIT 50").bind(actor.email, selected).all<{ id: string; bed: string; owner: string | null; created_at: number }>()).results
+    ? (await d1.prepare("SELECT id, bed, owner, created_at FROM simops_jobs WHERE tenant = ? AND unit = ? AND kind = 'cleaning' AND status = 'check' ORDER BY created_at ASC LIMIT 50").bind(institutionOf(actor), selected).all<{ id: string; bed: string; owner: string | null; created_at: number }>()).results
     : [];
   const bedInspectionItems = bedChecks.map((j) => ({
     reference: j.id,
@@ -62,7 +63,7 @@ export async function myUnit(db: Db, actor: RequestActor, unitCode?: string, now
   };
   const members = await db.select({ email: unitMemberships.email, label: staffAccounts.displayLabel, role: staffAccounts.systemRole }).from(unitMemberships)
     .innerJoin(staffAccounts, eq(staffAccounts.email, unitMemberships.email))
-    .where(and(eq(unitMemberships.unitCode, selected), eq(unitMemberships.active, true), eq(staffAccounts.active, true), notInArray(staffAccounts.systemRole, ["privacy_officer", "security_officer"])));
+    .where(and(eq(unitMemberships.unitCode, selected), eq(unitMemberships.active, true), eq(staffAccounts.active, true), staffIn(staffAccounts.email, institutionOf(actor)), notInArray(staffAccounts.systemRole, ["privacy_officer", "security_officer"])));
   const shifts = await shiftAvailability(db, members.map((m) => m.email), selected, now);
   const load = rows.length ? await db.select({ email: operationalTasks.assignedUser, n: sql<number>`count(*)` }).from(operationalTasks)
     .where(and(inArray(operationalTasks.assignedUser, members.map((m) => m.email).concat("—")), notInArray(operationalTasks.status, ["completed", "cancelled", "scheduled"]))).groupBy(operationalTasks.assignedUser) : [];

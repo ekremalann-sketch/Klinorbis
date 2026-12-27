@@ -739,3 +739,10 @@ button.cs-bell-link {
 .cs-content .bi h1 {
   font-size: 1.4rem;
 }
+
+/* Telefonda dokunma hedefi en az 44 px. */
+@media (max-width: 700px) {
+  .cs-content :is(button, select, summary, .button-link, input:not([type="checkbox"], [type="radio"])) {
+    min-height: 44px !important;
+  }
+}

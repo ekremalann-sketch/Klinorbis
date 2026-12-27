@@ -11,7 +11,7 @@ import "../flow.css";
 
 type Board = Awaited<ReturnType<typeof visitBoard>>;
 type Detail = NonNullable<Board["detail"]>;
-type Dialog = { kind: "reject" | "finish"; step: StepView } | { kind: "test" | "admit" | "discharge" | "undo" | "cancelAdmission" | "reroute" | "cancel"; step?: undefined } | null;
+type Dialog = { kind: "reject" | "finish" | "noBed"; step: StepView } | { kind: "test" | "admit" | "discharge" | "undo" | "cancelAdmission" | "reroute" | "cancel"; step?: undefined } | null;
 const PROVISION: Record<string, string> = { alindi: "Alındı", gerekmiyor: "Gerekmiyor", hata: "Sorunlu, provizyon biriminde", reddedildi: "Reddedildi", bekliyor: "Bekliyor" };
 const OUTCOME: Record<string, string> = { taburcu: "Taburcu oldu", ayaktan: "Ayaktan çıkış yaptı", ayrildi: "İptal edildi" };
 const clock = (t: number) => new Date(t).toLocaleString("tr-TR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
@@ -39,13 +39,21 @@ export default function VisitFlow() {
     setBusy(true); setError("");
     try { await send(body, done); } catch (e) { setError(e instanceof Error ? e.message : "İşlem tamamlanamadı."); await live.reload(); } finally { setBusy(false); }
   }
+  // Yatış kabulünde hazır yatak yoksa sunucu NO_READY_BED döner; kişi uyarıyı görüp gerekçe yazarsa kabul edilir.
+  async function accept(s: StepView) {
+    if (busy) return;
+    setBusy(true); setError("");
+    try { await send({ action: "accept", reference: s.reference }, `${s.label} üstlenildi.`); }
+    catch (e) { if ((e as { code?: string }).code === "NO_READY_BED") ask({ kind: "noBed", step: s }); else setError(e instanceof Error ? e.message : "İşlem tamamlanamadı."); await live.reload(); }
+    finally { setBusy(false); }
+  }
   const show = (reference: string) => { setPicked(reference); window.history.replaceState(null, "", `/hasta-akisi?ziyaret=${reference}`); window.setTimeout(() => document.getElementById("fl-detail")?.scrollIntoView({ block: "nearest", behavior: "smooth" }), 50); };
   const ask = (next: NonNullable<Dialog>) => { setFields(next.kind === "discharge" ? Object.fromEntries(DISCHARGE_STEPS.map((k) => [k, true])) : next.kind === "test" ? { transport: true } : {}); setDialog(next); };
   const detail = selected && data?.detail?.reference === selected ? data.detail : null;
   const needsForm = (s: StepView) => DELIVERY_STEPS.includes(s.kind) || s.kind === "provizyon" || s.kind === "yatis";
 
   const stepButtons = (s: StepView) => <div className="fl-actions">
-    {s.canAccept && <button type="button" className="wk-primary" disabled={busy} onClick={() => void run({ action: "accept", reference: s.reference }, `${s.label} üstlenildi.`)}>{s.kind === "poliklinik" ? "Hastayı muayeneye al" : "Kabul et"}</button>}
+    {s.canAccept && <button type="button" className="wk-primary" disabled={busy} onClick={() => void accept(s)}>{s.kind === "poliklinik" ? "Hastayı muayeneye al" : "Kabul et"}</button>}
     {s.canFinish && <button type="button" className="wk-primary" disabled={busy} onClick={() => needsForm(s) ? (show(s.visit), ask({ kind: "finish", step: s })) : void run({ action: "finish", reference: s.reference }, `${s.label} tamamlandı.`)}>{s.kind === "cikis" ? "Çıkışı doğrula" : s.kind === "yatis" ? "Yatağa yerleştir" : DELIVERY_STEPS.includes(s.kind) ? "Teslim et" : "Tamamla"}</button>}
     {s.canReject && <button type="button" className="wk-secondary" disabled={busy} onClick={() => ask({ kind: "reject", step: s })}>Geri çevir</button>}
     {s.canRetry && <button type="button" className="wk-secondary" disabled={busy} onClick={() => void run({ action: "retry", reference: s.reference }, `${s.label} yeniden istendi.`)}>Yeniden iste</button>}
@@ -89,7 +97,7 @@ export default function VisitFlow() {
         </>}
       </section>
       <section className="fl-panel" id="fl-detail" aria-label="Ziyaret ayrıntısı">
-        {!selected ? <><h2>Ziyaret çizelgesi</h2><p className="fl-muted">Soldan bir ziyaret seçin; bütün adımları burada zaman sırasıyla görünür.</p></>
+        {!selected ? <><h2>Ziyaret çizelgesi</h2><p className="fl-muted">Listeden bir ziyaret seçin; bütün adımları burada zaman sırasıyla görünür.</p></>
           : !detail ? <p className="fl-muted" role="status">{live.status === "error" ? live.error : "Yükleniyor…"}</p>
           : <VisitDetail detail={detail} busy={busy} ask={ask} buttons={stepButtons} />}
       </section>
@@ -110,6 +118,12 @@ export default function VisitFlow() {
 
     <FormDialog open={dialog?.kind === "reject"} title={`Geri çevir: ${dialog?.step?.label ?? ""}`} description="Adımı isteyen kişi ve hastanın bulunduğu birim gerekçeyi görür." submitLabel="Geri çevir" danger submitDisabled={field("reason").trim().length < 5} onClose={() => setDialog(null)}
       onSubmit={async () => { await send({ action: "reject", reference: dialog!.step!.reference, reason: field("reason") }, "Adım gerekçesiyle geri çevrildi."); setDialog(null); }}>
+      <label className="wk-field"><span>Gerekçe <Req /></span><textarea rows={3} maxLength={300} value={field("reason")} onChange={(e) => put("reason", e.target.value)} /></label><small className="wk-hint">En az 5 karakter. Hasta bilgisi yazmayın.</small>
+    </FormDialog>
+
+    <FormDialog open={dialog?.kind === "noBed"} title="Biriminizde hazır yatak yok" description="Hastayı şimdi kabul ederseniz taşıma işi açılır ve hasta yatak hazır olmadan birime gelebilir." submitLabel="Yine de kabul et" danger submitDisabled={!flag("noBedConfirmed") || field("reason").trim().length < 5} onClose={() => setDialog(null)}
+      onSubmit={async () => { await send({ action: "accept", reference: dialog!.step!.reference, noBedConfirmed: true, reason: field("reason") }, "Yatış, hazır yatak olmadan gerekçesiyle kabul edildi."); setDialog(null); }}>
+      <label className="fl-check"><input type="checkbox" checked={flag("noBedConfirmed")} onChange={(e) => put("noBedConfirmed", e.target.checked)} /> Hazır yatak olmadığını gördüm</label>
       <label className="wk-field"><span>Gerekçe <Req /></span><textarea rows={3} maxLength={300} value={field("reason")} onChange={(e) => put("reason", e.target.value)} /></label><small className="wk-hint">En az 5 karakter. Hasta bilgisi yazmayın.</small>
     </FormDialog>
 
@@ -191,12 +205,12 @@ function VisitDetail({ detail: d, busy, ask, buttons }: { detail: Detail; busy: 
 
 function Settings({ data, save }: { data: Board; save: (body: Record<string, unknown>, done: string) => Promise<void> }) {
   const [error, setError] = useState("");
-  return <section className="fl-panel fl-settings"><h2>Kurum ayarları</h2><p className="fl-muted">Hedef süreyi kurum belirler. Boş bırakılan adımda süre takibi ve gecikme bildirimi yapılmaz. Sorumlu birim boşsa varsayılan birim kullanılır.</p>
+  return <section className="fl-panel fl-settings"><h2>Kurum ayarları</h2><p className="fl-muted">Hedef süreyi kurum belirler. Hasta akışında boş bırakılan adımda süre takibi yapılmaz; temizlik, taşıma ve inceleme işlerinde boş bırakılan süre için ürün varsayılanı geçerlidir. Sorumlu birim boşsa varsayılan birim kullanılır.</p>
     {error && <p className="wk-form-error" role="alert">{error}</p>}
     {data.settings.map((s) => <form key={`${s.stepKind}:${s.unitCode}:${s.targetMinutes}`} onSubmit={async (e) => { e.preventDefault(); const f = new FormData(e.currentTarget); setError(""); try { await save({ action: "setting", stepKind: s.stepKind, unitCode: f.get("unit") || null, targetMinutes: f.get("minutes") || null }, `${s.label} ayarı kaydedildi.`); } catch (x) { setError(x instanceof Error ? x.message : "Kaydedilemedi."); } }}>
       <b>{s.label}</b>
-      {s.defaultUnit ? <label className="wk-field"><span>Sorumlu birim</span><select name="unit" defaultValue={s.unitCode ?? ""}><option value="">Varsayılan ({s.defaultUnit})</option>{data.units.map((u) => <option key={u.code} value={u.code}>{u.name}</option>)}</select></label> : <span className="fl-muted">{s.stepKind === "stok-miat" ? "Bütün depolar" : "Birimi ziyarete göre belirlenir"}</span>}
-      <label className="wk-field"><span>{s.stepKind === "stok-miat" ? "Uyarı (gün)" : "Hedef süre (dk)"}</span><input name="minutes" type="number" min={1} max={100000} defaultValue={s.targetMinutes ?? ""} /></label>
+      {s.defaultUnit ? <label className="wk-field"><span>Sorumlu birim</span><select name="unit" defaultValue={s.unitCode ?? ""}><option value="">Varsayılan ({s.defaultUnit})</option>{data.units.map((u) => <option key={u.code} value={u.code}>{u.name}</option>)}</select></label> : <span className="fl-muted">{s.stepKind === "stok-miat" ? "Bütün depolar" : s.stepKind.startsWith("is-") ? "Yatak ve taşıma işleri" : "Birimi ziyarete göre belirlenir"}</span>}
+      <label className="wk-field"><span>{s.stepKind === "stok-miat" ? "Uyarı (gün)" : "Hedef süre (dk)"}</span><input name="minutes" type="number" min={1} max={100000} defaultValue={s.targetMinutes ?? ""} placeholder={"defaultMinutes" in s ? `Varsayılan ${s.defaultMinutes}` : undefined} /></label>
       <button type="submit" className="wk-secondary">Kaydet</button>
     </form>)}
   </section>;

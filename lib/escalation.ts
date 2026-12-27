@@ -3,7 +3,7 @@
 //
 // Her yükseltme tek batch: görevin seviyesi (iyimser kilit: eski seviye koşulu), denetim kaydı ve bildirimler.
 // Acil durdurma açıksa çalışmaz. Eğitim/pilot görevleri (source_type "pilot_%") yükseltilmez.
-import { and, eq, inArray, lt, notInArray, sql } from "drizzle-orm";
+import { and, eq, lt, notInArray, sql } from "drizzle-orm";
 import type { getDb } from "../db";
 import { operationalTasks } from "../db/schema";
 import { auditHeadConflict, auditStatements } from "./audit";
@@ -11,6 +11,7 @@ import { automationStopped } from "./automation-policy";
 import { notTrainingTask } from "./training-filter";
 import { findUnit } from "./hospital-units";
 import { notificationStatements, roleRecipients, unitRecipients } from "./notifications";
+import { unitIn } from "./institution";
 
 type Db = ReturnType<typeof getDb>;
 type Stmt = Parameters<Db["batch"]>[0][number];
@@ -33,12 +34,14 @@ export async function escalateOverdueTasks(db: Db, now = new Date(), limit = 100
     sql`not exists (select 1 from call_sessions c where c.reference = ${operationalTasks.callReference} and c.training = 1)`,
   )).limit(limit);
   if (!rows.length) return { checked: 0, escalated: 0, paused: false };
-  const opsManagers = await roleRecipients(db, "operations_manager");
+  const opsCache = new Map<string, string[]>();
   const managerCache = new Map<string, string[]>();
   let escalated = 0;
   for (const task of rows) {
-    if (!managerCache.has(task.unitCode)) managerCache.set(task.unitCode, await unitRecipients(db, task.unitCode, ["unit_manager"]));
-    const unitManagers = managerCache.get(task.unitCode)!;
+    const cacheKey = `${task.institution}|${task.unitCode}`;
+    if (!managerCache.has(cacheKey)) managerCache.set(cacheKey, await unitRecipients(db, task.unitCode, ["unit_manager"], task.institution));
+    if (!opsCache.has(task.institution)) opsCache.set(task.institution, await roleRecipients(db, "operations_manager", task.institution));
+    const unitManagers = managerCache.get(cacheKey)!, opsManagers = opsCache.get(task.institution)!;
     const overdue = Math.floor((now.getTime() - (task.dueAt as Date).getTime()) / MIN);
     const level = targetLevel(overdue, unitManagers.length > 0);
     if (level <= task.escalationLevel) continue;
@@ -73,6 +76,6 @@ export async function escalateOverdueTasks(db: Db, now = new Date(), limit = 100
 export async function escalationSummary(db: Db, unitCodes: string[]) {
   if (!unitCodes.length) return { level1: 0, level2: 0 };
   const rows = await db.select({ level: operationalTasks.escalationLevel, n: sql<number>`count(*)` }).from(operationalTasks)
-    .where(and(inArray(operationalTasks.unitCode, unitCodes), notInArray(operationalTasks.status, CLOSED))).groupBy(operationalTasks.escalationLevel);
+    .where(and(unitIn(operationalTasks.unitCode, unitCodes), notInArray(operationalTasks.status, CLOSED))).groupBy(operationalTasks.escalationLevel);
   return { level1: Number(rows.find((r) => r.level === 1)?.n ?? 0), level2: Number(rows.find((r) => r.level === 2)?.n ?? 0) };
 }

@@ -22,6 +22,9 @@ const TCKN_DOTTED_RE = new RegExp(`(?<![\\p{L}\\p{N}])((?:(?:${TC}\\s*)?${KIMLIK
 export function redactPII(input: string): RedactionResult {
   let maskedText = input.normalize("NFC"); const detected: string[] = [];
   const mark = (type: string, token: string) => { detected.push(type); return token; };
+  // Kayıt numarası (ZYR-20261227-1234A2) telefon ve kart kalıbına benzer; önce ayrılır, maskelemeden sonra yerine konur.
+  const references: string[] = [];
+  maskedText = maskedText.replace(/\b(?:ZYR|ZNC|KLT|SKS|ATK|DOK|TLP|TSK|SIM|GRS)-(?:[A-Z]+-)*20\d{6}-[A-Z0-9]{4,8}\b/g, (value) => { references.push(value); return `\u0001${String.fromCharCode(0xe000 + references.length - 1)}\u0001`; });
   // Unicode boundaries avoid leaking the Turkish part of an email address without backtracking.
   if (maskedText.includes("@")) {
     maskedText = maskedText.replace(/(?<![\p{L}\p{N}._%+-])[\p{L}\p{N}._%+-]{1,64}@[\p{L}\p{N}-]{1,63}(?:\.[\p{L}\p{N}-]{1,63}){1,8}/gu, () => mark("E-POSTA", "[EMAIL_MASKED]"));
@@ -35,6 +38,7 @@ export function redactPII(input: string): RedactionResult {
   maskedText = maskedText.replace(/(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)/g, value => validCard(value) ? mark("KART", "[CARD_MASKED]") : value);
   maskedText = maskedText.replace(/\+\d{1,3}[\s().-]*(?:\d[\s().-]*){7,12}\d(?!\d)/g, () => mark("TELEFON", "[PHONE_MASKED]"));
   maskedText = maskedText.replace(/(?<!\d)(?:0|90)?(?:5\d{2}|[2-4]\d{2}|850)[\s().-]*\d{3}[\s.-]*\d{2}[\s.-]*\d{2}(?!\d)/g, () => mark("TELEFON", "[PHONE_MASKED]"));
+  maskedText = maskedText.replace(/\u0001(.)\u0001/gu, (_m, mark0: string) => references[mark0.charCodeAt(0) - 0xe000] ?? "");
   return { maskedText, detected: [...new Set(detected)] };
 }
 // Rakam içermeyen takma adlar yalnız bilinen kurum önekleriyle kabul edilir; "AYŞE.YILMAZ" gibi ad-soyad biçimleri reddedilir.

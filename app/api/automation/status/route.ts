@@ -1,7 +1,8 @@
-import { desc, eq, inArray, sql } from "drizzle-orm";
+import { desc, eq, sql } from "drizzle-orm";
 import { getDb } from "../../../../db";
 import { automationEvents, transferRequests, workflowJobs } from "../../../../db/schema";
 import { automationConnectorStatus, enforceRateLimit, requireActor, securityResponse } from "../../../../lib/security";
+import { unitIn } from "../../../../lib/institution";
 
 export const dynamic = "force-dynamic";
 
@@ -14,7 +15,7 @@ export async function GET(request: Request) {
     const recent = actor.canSeeAllUnits
       ? await db.select().from(automationEvents).orderBy(desc(automationEvents.createdAt)).limit(30)
       : actor.unitCodes.length
-        ? await db.select().from(automationEvents).where(inArray(automationEvents.unitCode, actor.unitCodes)).orderBy(desc(automationEvents.createdAt)).limit(30)
+        ? await db.select().from(automationEvents).where(unitIn(automationEvents.unitCode, actor.unitCodes)).orderBy(desc(automationEvents.createdAt)).limit(30)
         : [];
     const failed = actor.role === "operations_manager" || actor.role === "security_officer"
       ? await db.select().from(workflowJobs).where(eq(workflowJobs.status, "dead_letter")).limit(20)
@@ -33,7 +34,7 @@ export async function GET(request: Request) {
     const decisions = actor.canSeeAllUnits
       ? await decisionQuery.orderBy(desc(transferRequests.updatedAt)).limit(20)
       : actor.unitCodes.length
-        ? await decisionQuery.where(inArray(transferRequests.requestedUnitCode, actor.unitCodes)).orderBy(desc(transferRequests.updatedAt)).limit(20)
+        ? await decisionQuery.where(unitIn(transferRequests.requestedUnitCode, actor.unitCodes)).orderBy(desc(transferRequests.updatedAt)).limit(20)
         : [];
     const deadLetterTotal = Number(counts.find((row) => row.status === "dead_letter")?.total ?? 0);
     return Response.json({

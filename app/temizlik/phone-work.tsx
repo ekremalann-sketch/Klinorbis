@@ -2,13 +2,13 @@
 // K4: telefonda tek düğmeli iş ekranı (temizlik ve taşıma). Büyük kart, tek ana düğme, QR ile yatak seçimi.
 import Link from 'next/link';
 import {useCallback,useEffect,useState} from 'react';
-import {DELAY_REASONS,TRANSPORT_MODES,REASON_TEXT,transportLate} from '../../lib/coord-rules';
+import {DELAY_REASONS,TRANSPORT_MODES,REASON_TEXT,transportLate,type CoordRules} from '../../lib/coord-rules';
 import {phoneJobs,phoneStep,PHONE_STATUS,type PhoneJob} from '../../lib/phone-jobs';
 import CorporateShell from '../corporate-shell';
 
 type Job=PhoneJob&{unit:string;transport_mode?:string|null;isolation?:number;urgency?:string|null;place?:string;targetPlace?:string;note?:string|null;handoff_to?:string|null};
-type Duty={email:string;label?:string;unit:string;starts_at:number;ends_at:number;available:number};
-type Snap={initialized:boolean;me?:string;canInspect?:boolean;jobs:Job[];duty?:Duty[];serverNow?:number};
+type Duty={key:string;email?:string;label:string;unit:string;starts_at:number;ends_at:number;available:number};
+type Snap={rules?:CoordRules;initialized:boolean;me?:string;canInspect?:boolean;jobs:Job[];duty?:Duty[];serverNow?:number};
 type Delivery={ids:boolean;received:boolean;receiver:string;delay:string};
 const EMPTY:Delivery={ids:false,received:false,receiver:'',delay:''};
 async function api(body?:unknown){const r=await fetch('/api/hospital-coordination',body?{method:'POST',headers:{'content-type':'application/json','x-klinorbis-request':'browser'},body:JSON.stringify(body)}:{cache:'no-store'});const d=await r.json() as Snap&{error?:string};if(!r.ok)throw Error(d.error??'İşlem tamamlanamadı.');return d;}
@@ -34,7 +34,7 @@ export default function PhoneWork({kind,title}:{kind:'cleaning'|'transport';titl
   {offered.length>0&&<><h2 className="note">Size önerilen devirler</h2><ul>{offered.map(j=><li key={j.id} className="pwc"><b>{kind==='transport'?`${j.bed} → ${j.target??'—'}`:j.bed}</b><button type="button" className="go" disabled={busy} onClick={()=>void send({action:'handoff',id:j.id,version:j.version,accept:true})}>Devri kabul et</button></li>)}</ul></>}
   {data?.initialized&&(list.length?<ul>{list.map(j=>{
    const next=phoneStep(j,me,!!data.canInspect),rwReason=reworkReasons[j.id]??'',d=deliver[j.id]??EMPTY,setD=(patch:Partial<Delivery>)=>setDeliver(p=>({...p,[j.id]:{...d,...patch}}));
-   const request=j.id.startsWith('TSK-'),late=!request&&j.kind==='transport'&&transportLate(j.created_at,now),sample=j.transport_mode==='numune';
+   const request=j.id.startsWith('TSK-'),late=!request&&j.kind==='transport'&&transportLate(j.created_at,now,data.rules),sample=j.transport_mode==='numune';
    const mates=(data.duty??[]).filter(p=>p.unit===j.unit&&p.email!==me&&p.available&&p.starts_at<=now&&p.ends_at>now);
    return <li key={j.id} className={'pwc'+(bed&&j.bed===bed?' qr':'')}>
    <small>{j.status==='accepted'&&j.owner!==me?'Kabul edildi':PHONE_STATUS[j.status]??j.status}{j.owner===me?' · sizin işiniz':''}</small>
@@ -48,7 +48,7 @@ export default function PhoneWork({kind,title}:{kind:'cleaning'|'transport';titl
    {next?<button type="button" className="go" disabled={busy||(!!next.needsDelivery&&(!d.ids||!d.received||!d.receiver.trim()||(late&&!d.delay)))} onClick={()=>void step(j,next.action,next.action==='deliver'?{target:j.target,twoIdentifiersVerified:d.ids,receiverConfirmed:d.received,receiver:d.receiver.trim().toUpperCase(),...(d.delay?{delayReason:d.delay}:{})}:undefined)}>{next.label}</button>
     :<small>{j.status==='check'?'Temizlik bitti; başka bir yetkilinin kontrolü bekleniyor.':'Bu iş başka personelde.'}</small>}
    {next?.canRework&&<><label className="col">Tekrar temizlik gerekçesi (zorunlu)<input type="text" value={rwReason} onChange={e=>setReworkReasons(prev=>({...prev,[j.id]:e.target.value}))} placeholder="Eksik alan (en az 3 karakter)"/></label><button type="button" className="go warn" disabled={busy||rwReason.trim().length<3} onClick={()=>void step(j,'rework',{reason:rwReason.trim()})}>Tekrar temizle</button></>}
-   {j.owner===me&&!request&&['accepted','active'].includes(j.status)&&(j.handoff_to?<small>Devir önerildi; kabul edilene kadar iş sizde.</small>:<details><summary>İşi devret</summary>{mates.length?<><label className="col">Vardiyadaki ekip arkadaşı<select value={to[j.id]??''} onChange={e=>setTo(p=>({...p,[j.id]:e.target.value}))}><option value="">Seçin</option>{mates.map(m=><option key={m.email} value={m.email}>{m.label??m.email}</option>)}</select></label><button type="button" className="plain" disabled={busy||!to[j.id]} onClick={()=>void send({action:'handoff',id:j.id,version:j.version,to:to[j.id]})}>Devir öner</button></>:<small>Vardiyada başka ekip üyesi yok.</small>}</details>)}
+   {j.owner===me&&!request&&['accepted','active'].includes(j.status)&&(j.handoff_to?<small>Devir önerildi; kabul edilene kadar iş sizde.</small>:<details><summary>İşi devret</summary>{mates.length?<><label className="col">Vardiyadaki ekip arkadaşı<select value={to[j.id]??''} onChange={e=>setTo(p=>({...p,[j.id]:e.target.value}))}><option value="">Seçin</option>{mates.map(m=><option key={m.key} value={m.key}>{m.label}</option>)}</select></label><button type="button" className="plain" disabled={busy||!to[j.id]} onClick={()=>void send({action:'handoff',id:j.id,version:j.version,to:to[j.id]})}>Devir öner</button></>:<small>Vardiyada başka ekip üyesi yok.</small>}</details>)}
   </li>;})}</ul>:<p>{kind==='transport'?'Bekleyen taşıma yok.':'Bekleyen temizlik işi yok.'}</p>)}
  </main></CorporateShell>;
 }

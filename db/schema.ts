@@ -116,6 +116,7 @@ export const ticketEvents = sqliteTable("ticket_events", {
 });
 
 export const operationalTasks = sqliteTable("operational_tasks", {
+  institution: text("institution").notNull().default("SIM-KURUM-A"),
   id: integer("id").primaryKey({ autoIncrement: true }),
   reference: text("reference").notNull().unique(),
   ticketReference: text("ticket_reference"),
@@ -301,6 +302,7 @@ export const reportAssignments = sqliteTable("report_assignments", {
 // Gerçek kullanıcı vardiya devri. Otomasyonun sentetik vardiya panosundan (staff_shifts) ayrıdır:
 // giden görevli devri başlatır, gelen görevli kabul eder; kabulde açık işler gelen kişiye geçer.
 export const shiftHandoffs = sqliteTable("shift_handoffs", {
+  institution: text("institution").notNull().default("SIM-KURUM-A"),
   id: integer("id").primaryKey({ autoIncrement: true }),
   unitCode: text("unit_code").notNull(),
   fromEmail: text("from_email").notNull(),
@@ -563,6 +565,7 @@ export const routingRules = sqliteTable("routing_rules", {
 // Birimden talep: personelin başka birimden istediği iş. Tek görev olarak hedef birim kuyruğuna düşer;
 // işi o birimin sorumlusu dağıtır. Bitince talep eden "tamam / sorun sürüyor" der.
 export const serviceRequests = sqliteTable("service_requests", {
+  institution: text("institution").notNull().default("SIM-KURUM-A"),
   reference: text("reference").primaryKey(),
   typeCode: text("type_code").notNull(),
   unitCode: text("unit_code").notNull(),
@@ -582,6 +585,7 @@ export const serviceRequests = sqliteTable("service_requests", {
 
 // Kurumsal çağrı & süreç izleme zinciri: bağlantı noktası, alan kişi, veren kişi, kabul eden ve aktarım adımları.
 export const processChains = sqliteTable("process_chains", {
+  institution: text("institution").notNull().default("SIM-KURUM-A"),
   reference: text("reference").primaryKey(),
   sourceChannel: text("source_channel").notNull(),
   callerRef: text("caller_ref").notNull(),
@@ -627,6 +631,7 @@ export const processChainHops = sqliteTable("process_chain_hops", {
 
 // SKS periyodik kontroller (medikal gaz, su klor, bina turu, jeneratör/UPS). Bağımsız doğrulama (SoD) zorunludur.
 export const sksPeriodicChecks = sqliteTable("sks_periodic_checks", {
+  institution: text("institution").notNull().default("SIM-KURUM-A"),
   id: integer("id").primaryKey({ autoIncrement: true }),
   reference: text("reference").notNull().unique(),
   category: text("category").notNull(),
@@ -646,6 +651,7 @@ export const sksPeriodicChecks = sqliteTable("sks_periodic_checks", {
 
 // Tıbbi atık geçici depolama takibi (normal 48 saat, ≤4°C soğuk depoda 168 saat).
 export const medicalWasteLogs = sqliteTable("medical_waste_logs", {
+  institution: text("institution").notNull().default("SIM-KURUM-A"),
   id: integer("id").primaryKey({ autoIncrement: true }),
   reference: text("reference").notNull().unique(),
   unitCode: text("unit_code").notNull(),
@@ -667,6 +673,7 @@ export const medicalWasteLogs = sqliteTable("medical_waste_logs", {
 
 // Kalite dokümanları: yazar ile onaylayan aynı kişi olamaz (SoD).
 export const qualityDocuments = sqliteTable("quality_documents", {
+  institution: text("institution").notNull().default("SIM-KURUM-A"),
   id: integer("id").primaryKey({ autoIncrement: true }),
   docCode: text("doc_code").notNull().unique(),
   title: text("title").notNull(),
@@ -682,6 +689,7 @@ export const qualityDocuments = sqliteTable("quality_documents", {
 
 // Olay bildirimi, şikâyet, HAP tatbikatı ve malzeme talebi kayıtları.
 export const qualityIncidents = sqliteTable("quality_incidents", {
+  institution: text("institution").notNull().default("SIM-KURUM-A"),
   id: integer("id").primaryKey({ autoIncrement: true }),
   reference: text("reference").notNull().unique(),
   kind: text("kind").notNull(),

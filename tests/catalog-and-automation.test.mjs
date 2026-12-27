@@ -42,8 +42,8 @@ test("self-hosted n8n deployment uses Postgres, Redis queue mode and a separate 
 test("n8n connector distinguishes a ready signing key from a connected server", async () => {
   const security = await readFile(new URL("../lib/security.ts", import.meta.url), "utf8");
   assert.match(security, /schedulerSigningReady/);
-  assert.match(security, /İmzalı zamanlayıcı hazır · n8n adresi yok/);
-  assert.match(security, /dış n8n sunucu URL'si tanımlanana kadar bağlı sayılmaz/);
+  assert.match(security, /İmzalı zamanlayıcı hazır · sunucu adresi yok/);
+  assert.match(security, /entegrasyon sunucusunun adresi tanımlanana kadar bağlı sayılmaz/);
 });
 
 test("pilot orchestrator is persistent, disclosed, unit-routed and human-gated", async () => {

@@ -26,7 +26,7 @@ import { workFeed, workFeedKpis } from "../../../lib/work-feed";
 
 export async function GET(request: Request) {
   try {
-    const actor = await requireActor(request);
+    const actor = await requireActor(request, "kurum");
     await enforceRateLimit(request, actor, "intake.read", 240, 60);
     const db = getDb();
     const url = new URL(request.url);
@@ -72,7 +72,7 @@ export async function POST(request: Request) {
   try {
     assertJsonRequest(request);
     assertBrowserMutation(request);
-    const actor = await requireActor(request);
+    const actor = await requireActor(request, "kurum");
     const body = (await request.json()) as Record<string, unknown>;
     const action = typeof body.action === "string" ? body.action : "";
     const db = getDb();

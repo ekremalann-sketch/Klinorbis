@@ -544,7 +544,7 @@ const controlNames: Record<string, [string, string]> = {
   ],
   rateLimiting: [
     "Hız sınırlama",
-    "Aşırı API kullanımı D1 sayaçlarıyla durdurulur ve olay kaydı açılır.",
+    "Aşırı API kullanımı istek sayaçlarıyla durdurulur ve olay kaydı açılır.",
   ],
   bodySizeLimit: [
     "İstek boyutu sınırı",
@@ -564,11 +564,11 @@ const controlNames: Record<string, [string, string]> = {
   ],
   securityHeaders: [
     "Tarayıcı güvenlik başlıkları",
-    "CSP, clickjacking, MIME ve izin politikaları Worker katmanında uygulanır.",
+    "CSP, clickjacking, MIME ve izin politikaları sunucuda uygulanır.",
   ],
   externalHealthDataTransfer: [
     "Dış sağlık verisi aktarımı",
-    "Bu pilotta kapalıdır; genel AI/n8n bulutuna sağlık verisi çıkmaz.",
+    "Kapalıdır; kurum dışındaki yapay zekâ ve bulut hizmetlerine sağlık verisi gönderilmez.",
   ],
 };
 
@@ -715,7 +715,7 @@ export default function Dashboard({
           if (incoming) {
             setReceipt({
               title: incoming.training
-                ? "Yeni kimliksiz pilot görüşme akışa düştü"
+                ? "Yeni eğitim görüşmesi açıldı"
                 : "Yeni gelen görüşme otomatik açıldı",
               detail: `${incoming.reference} · ${unitName(data, incoming.unitCode)} · ${incoming.assignedRole}${incoming.training ? " · GERÇEK HASTA DEĞİL" : ""}`,
               path: `/calls/${encodeURIComponent(incoming.reference)}`,
@@ -1131,7 +1131,7 @@ export default function Dashboard({
             · {error ? "Eşitleme başarısız" : lastSyncedAt ? `Son güncelleme · ${Math.max(0, Math.floor((clockNow - lastSyncedAt) / 1000))} sn önce` : "Güncelleniyor…"}
           </p>
         </div>
-        {snapshot.features?.profileNotice && <details className="profile-banner"><summary>Demo ortamı: yalnız kurgusal veri girin.</summary><p>{snapshot.features.profileNotice}</p></details>}
+        {snapshot.features?.profileNotice && <details className="profile-banner"><summary>Demo ortamı: kurgusal veri kullanın.</summary><p>{snapshot.features.profileNotice}</p></details>}
         {previewRole && realRole === "operations_manager" && (
           <div className="preview-banner" role="status">
             <span><b>Önizleme:</b> {roleNames[previewRole]} gözünden görüyorsunuz. Veriler ve yetki sizin oturumunuzdan gelir.</span>
@@ -1866,7 +1866,7 @@ function FlowWorkspace({
   const items = [
     ...snapshot.tickets.map((ticket) => ({
       id: ticket.reference,
-      kind: ticket.channel === "Canlı Pilot" ? "Pilot talep" : "Talep",
+      kind: ticket.channel === "Canlı Pilot" ? "Eğitim talebi" : "Talep",
       title: ticket.subject,
       unitCode: ticket.unitCode,
       owner: ticket.assignedRole,
@@ -1877,7 +1877,7 @@ function FlowWorkspace({
     })),
     ...snapshot.calls.map((call) => ({
       id: call.reference,
-      kind: call.reference === snapshot.automation.pilot?.callReference ? "Canlı pilot görüşme" : call.training ? "Eğitim görüşmesi" : "Görüşme",
+      kind: call.reference === snapshot.automation.pilot?.callReference ? "Eğitim görüşmesi" : call.training ? "Eğitim görüşmesi" : "Görüşme",
       title: call.patientAlias,
       unitCode: call.unitCode,
       owner: call.assignedRole,
@@ -2197,7 +2197,7 @@ function CallsWorkspace({
       <Hero
         title="Çağrı ve konuşma çalışma masası"
         text={snapshot.features?.demo
-          ? "Gerçek santral olayları bağlandığında otomatik açılır; eğitim modunda kimliksiz pilot görüşme de sunucuda adım adım ilerler."
+          ? "Gerçek santral olayları bağlandığında otomatik açılır; eğitim modunda örnek görüşme adım adım ilerler."
           : "İmzalı santral entegrasyonundan veya elle kaydedilen çağrılar burada açılır; ekran 5 saniyede bir yenilenir."}
         button="☎ Gelen çağrı kaydı"
         onClick={create}
@@ -2206,9 +2206,9 @@ function CallsWorkspace({
         <div className="integration-strip">
           <span className="pulse" />
           <div>
-            <b>Eğitim modu: kimliksiz pilot görüşme akıyor</b>
+            <b>Eğitim modu: örnek görüşme sürüyor</b>
             <p>
-              Pilot ilerlemesi otomasyonun etkinliğine bağlıdır. Pilot kayıtlar “GERÇEK HASTA DEĞİL” etiketiyle gerçek çağrılardan ayrılır.
+              Örnek görüşme otomasyon açıkken ilerler. Eğitim kayıtları “GERÇEK HASTA DEĞİL” etiketiyle gerçek çağrılardan ayrı tutulur.
             </p>
           </div>
         </div>
@@ -2231,7 +2231,7 @@ function CallsWorkspace({
             </div>
             <div className="call-live-counts">
               <span className="live"><i /> {snapshot.calls.filter((call) => ["ringing", "active", "human_handoff"].includes(call.status) && !call.training).length} GERÇEK</span>
-              <span className="live pilot"><i /> {snapshot.calls.filter((call) => ["ringing", "active", "human_handoff"].includes(call.status) && call.training).length} PİLOT</span>
+              <span className="live pilot"><i /> {snapshot.calls.filter((call) => ["ringing", "active", "human_handoff"].includes(call.status) && call.training).length} EĞİTİM</span>
             </div>
           </div>
           {snapshot.calls.map((call) => (
@@ -2248,7 +2248,7 @@ function CallsWorkspace({
                   {formatTime(call.lastMessageAt)}
                 </small>
               </span>
-              <em>{call.reference === activePilotReference ? "PİLOT CANLI" : call.training ? "EĞİTİM" : callStatus(call.status)}</em>
+              <em>{call.reference === activePilotReference ? "EĞİTİM" : call.training ? "EĞİTİM" : callStatus(call.status)}</em>
             </button>
           ))}
           {!snapshot.calls.length && (
@@ -2275,7 +2275,7 @@ function CallsWorkspace({
             </div>
             {selected.training && (
               <div className="training-banner">
-                <b>{selected.reference === activePilotReference ? "Kimliksiz canlı pilot senaryo" : "Kimliksiz eğitim kaydı"}</b>
+                <b>{selected.reference === activePilotReference ? "Kurgusal eğitim senaryosu" : "Kimliksiz eğitim kaydı"}</b>
                 <span>Sunucuya kalıcı kaydedilir; gerçek hasta veya gerçek santral çağrısı değildir.</span>
               </div>
             )}
@@ -2533,7 +2533,7 @@ function AutomationWorkspace({
             <p>Bağlı, hazır ve yapılandırılmamış durumlar birbirinden ayrılır.</p>
           </div>
           <Link className="secondary button-link" href="/integrations/klinorbis-n8n-workflows.json" download>
-            n8n akış paketini indir
+            Entegrasyon akış dosyasını indir
           </Link>
         </div>
         <div className="connector-grid">
@@ -2553,7 +2553,7 @@ function AutomationWorkspace({
           {security?.controls.signedWebhooks
             ? "İmzalı webhook güvenliği etkin; kurum santrali henüz olay göndermiyor."
             : "Webhook anahtarı yapılandırma kontrolü bekliyor."}{" "}
-          Kimliksiz pilot görüşmeler canlılık ve uçtan uca davranışı göstermek için sunucuya gerçekten kaydedilir; gerçek santral veya n8n bağlantısı olarak sunulmaz.
+          Eğitim görüşmeleri örnek kayıttır; santral bağlantısı olduğu anlamına gelmez.
         </p>
       </div>
     </>
@@ -2580,7 +2580,7 @@ function LiveFeed({ events, openRecord }: { events: Event[]; openRecord: (refere
               {event.eventType === "pilot" ? "P" : "✓"}
             </span>
             <div>
-              <b>{event.rule} {event.eventType === "pilot" && <em>PİLOT</em>}</b>
+              <b>{event.rule} {event.eventType === "pilot" && <em>EĞİTİM</em>}</b>
               <p>
                 {event.ticketReference} · {event.outcome}
               </p>
@@ -2734,7 +2734,7 @@ function IntegrationWorkspace({
         ))}
       </div>
       <section className="panel integration-contract">
-        <div className="panel-head"><div><h3>Kurum sistemleriyle güvenli bağlantı</h3><p>İş kuralları Klinorbis’te kalır; entegrasyon katmanı (n8n) yalnız kurum sistemleriyle mesaj taşır.</p></div></div>
+        <div className="panel-head"><div><h3>Kurum sistemleriyle güvenli bağlantı</h3><p>İş kuralları Klinorbis’te kalır; entegrasyon katmanı yalnız kurum sistemleriyle mesaj taşır.</p></div></div>
         <ol>
           <li><b>Olay:</b><span>Klinorbis dışarıya yalnız kimlik içermeyen olay bilgisini gönderir; kurumun kendi sunucusundaki entegrasyon katmanına iletilir.</span></li>
           <li><b>İmza:</b><span>Her callback HMAC-SHA256, olay kimliği ve beş dakikalık replay penceresiyle doğrulanır.</span></li>
@@ -3075,10 +3075,10 @@ function StaffWorkspace({ snapshot }: { snapshot: Snapshot }) {
       <section className="panel shift-board">
         <div className="panel-head">
           <div>
-            <h3>Pilot vardiya panosu</h3>
+            <h3>Eğitim vardiya panosu</h3>
             <p>Kim nerede, hangi hastane ve birimde, hangi devir durumunda</p>
           </div>
-          <span className="live pilot"><i /> SENTETİK PİLOT</span>
+          <span className="live pilot"><i /> KURGUSAL VERİ</span>
         </div>
         <div className="shift-head"><span>EKİP / ROL</span><span>HASTANE</span><span>BİRİM</span><span>VARDİYA</span><span>DURUM / DEVİR</span></div>
         {shifts.map((shift) => (
@@ -3216,7 +3216,7 @@ function PrivacyWorkspace({ security }: { security: SecurityStatus | null }) {
                   {security?.controls[key]
                     ? "Yapılandırma tespit edildi; canlı test gerekli"
                     : key === "externalHealthDataTransfer"
-                      ? "Pilot politikası: dışa aktarım kapalı"
+                      ? "Kurum politikası: dışa aktarım kapalı"
                       : "Kodda mevcut; canlı doğrulama bekleniyor"}
                 </small>
               </div>
@@ -3250,7 +3250,7 @@ function SecurityWorkspace({
         <div>
           <b>
             {status
-              ? "Pilot güvenlik kontrolleri"
+              ? "Güvenlik kontrolleri"
               : "Güvenlik telemetrisi yükleniyor"}
           </b>
           <p>

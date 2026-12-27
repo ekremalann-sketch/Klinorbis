@@ -1,5 +1,5 @@
 // K7: Kural tablosu ve eskalasyon (kişi → lider → yönetim) + bildirim birleştirme.
-// Hedef süreler [Öneri]: kurum Ayarlar'dan değiştirene kadar bu değerler geçerlidir. Görev yeniden atanmaz, kapatılmaz;
+// Hedef süreler kurum ayarından okunur (lib/coord-settings.ts). Görev yeniden atanmaz, kapatılmaz;
 // yalnız doğru kişiye haber verilir. Aynı yatağın geciken işleri TEK bildirimde birleşir.
 import { sql } from "drizzle-orm";
 import type { getDb } from "../db";
@@ -8,14 +8,15 @@ import { automationStopped } from "./automation-policy";
 
 type Db = ReturnType<typeof getDb>;
 const MIN = 60_000;
-import { CHAIN, COORD_RULES } from "./coord-rules";
+import { CHAIN, COORD_RULES, type CoordRules } from "./coord-rules";
+import { coordRules } from "./coord-settings";
 export { CHAIN, COORD_RULES };
 
 export type CoordJob = { tenant: string; id: string; kind: keyof typeof COORD_RULES | string; bed: string; unit: string; status: string; owner: string | null; created_at: number; updated_at: number; escalation_level: number };
 
 /** İşin hedefini kaç dakika aştığı (aşmadıysa eksi). */
-export function overdueMinutes(job: Pick<CoordJob, "kind" | "status" | "created_at" | "updated_at">, now: number): number | null {
-  const r = COORD_RULES[job.kind as keyof typeof COORD_RULES];
+export function overdueMinutes(job: Pick<CoordJob, "kind" | "status" | "created_at" | "updated_at">, now: number, rules: CoordRules = COORD_RULES): number | null {
+  const r = rules[job.kind as keyof CoordRules];
   if (!r) return null;
   const [from, target] = job.status === "queued" || job.status === "offered" ? [job.created_at, r.acceptMin]
     : job.status === "accepted" || job.status === "active" ? [job.updated_at, r.doneMin]
@@ -38,12 +39,14 @@ export function groupByBed(jobs: (CoordJob & { level: number; overdue: number })
 export async function escalateCoordJobs(db: Db, now = Date.now()) {
   if (await automationStopped(db)) return { checked: 0, notified: 0, paused: true };
   const rows = await db.all<CoordJob>(sql`SELECT tenant,id,kind,bed,unit,status,owner,created_at,updated_at,escalation_level FROM simops_jobs WHERE status IN ('offered','queued','accepted','active','check') AND escalation_level < 3 LIMIT 300`);
-  const due = rows.map((j) => { const overdue = overdueMinutes(j, now); return { ...j, overdue: overdue ?? -1, level: levelFor(overdue) }; }).filter((j) => j.level > j.escalation_level);
+  const rules = new Map<string, CoordRules>();
+  for (const tenant of new Set(rows.map((j) => j.tenant))) rules.set(tenant, await coordRules(db, tenant));
+  const due = rows.map((j) => { const overdue = overdueMinutes(j, now, rules.get(j.tenant)); return { ...j, overdue: overdue ?? -1, level: levelFor(overdue) }; }).filter((j) => j.level > j.escalation_level);
   let notified = 0;
-  const ops = await roleRecipients(db, "operations_manager");
   for (const group of groupByBed(due)) {
     const head = group[0]!;
     const level = head.level;
+    const ops = await roleRecipients(db, "operations_manager", head.tenant);
     // İyimser kilit: yalnız seviyesi hâlâ eski olan işler yükseltilir; başka döngü yükselttiyse bildirim çıkmaz.
     let moved = 0;
     for (const j of group) {
@@ -52,14 +55,14 @@ export async function escalateCoordJobs(db: Db, now = Date.now()) {
     }
     if (!moved) continue;
     const recipients = level === 1
-      ? [...new Set(group.flatMap((j) => (j.owner ? [j.owner] : [])))].concat(group.some((j) => !j.owner) ? await unitRecipients(db, head.unit) : [])
-      : level === 2 ? await unitRecipients(db, head.unit, ["unit_manager"]) : ops;
+      ? [...new Set(group.flatMap((j) => (j.owner ? [j.owner] : [])))].concat(group.some((j) => !j.owner) ? await unitRecipients(db, head.unit, undefined, head.tenant) : [])
+      : level === 2 ? await unitRecipients(db, head.unit, ["unit_manager"], head.tenant) : ops;
     const who = level === 2 && !recipients.length ? ops : recipients;
     const kinds = [...new Set(group.map((j) => COORD_RULES[j.kind as keyof typeof COORD_RULES]?.label ?? j.kind))].join(", ");
     const statements = notificationStatements(db, who, {
       kind: "escalation",
       title: `${head.bed}: ${group.length > 1 ? `${group.length} iş gecikti` : "iş gecikti"} (${kinds})`,
-      detail: `${CHAIN[level - 1]!.who} düzeyi · en uzun gecikme ${Math.max(...group.map((j) => j.overdue))} dk. Kurgusal koordinasyon işi.`,
+      detail: `${CHAIN[level - 1]!.who} düzeyi · en uzun gecikme ${Math.max(...group.map((j) => j.overdue))} dk.`,
       path: "/hbys", key: `coord:${head.tenant}:${head.bed}:${level}:${group.map((j) => j.id).sort().join(",")}`,
     }, new Date(now));
     if (statements.length) { await db.batch(statements as [typeof statements[number], ...typeof statements]); notified++; }

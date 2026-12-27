@@ -193,7 +193,8 @@ test("hatırlatma: geciken zincir, 2 saat sayacı ve dolan atık süresi birer k
   e.sqlite.prepare("UPDATE process_chains SET sla_due_at=? WHERE reference=?").run(now - H, reference);
   e.sqlite.prepare("INSERT INTO simops_admissions(tenant,id,patient,target_unit,arrived_at,decided_at,recorded_by) VALUES('SIM-KURUM-A','Y1','HST-SIM-001','LAB',?,?,?)").run(now - 3 * H, now - 2.5 * H, M("cagri"));
   await e.q({ action: "create-waste", unitCode: "TKH", bagTag: "TA-1", weightKg: 1, storageTempC: 20, storedAtMs: now - 40 * H }, "t1");
-  const db = dbMod.getDb(); assert.ok((await reminders.runOpsReminders(db)).sent >= 5); assert.equal((await reminders.runOpsReminders(db)).sent, 0, "ikinci turda tekrar yok");
+  const db = dbMod.getDb(); // Tam sayı: geciken iş (sorumlu + yönetim), 2 saat aşımı, dolan atık. Süre aşılmışsa ayrıca "yaklaşıyor" bildirimi gitmez.
+  assert.equal((await reminders.runOpsReminders(db)).sent, 4); assert.equal(e.sqlite.prepare("SELECT count(*) n FROM staff_notifications WHERE title LIKE '%yaklaşıyor%'").get().n, 0); assert.equal((await reminders.runOpsReminders(db)).sent, 0, "ikinci turda tekrar yok");
   const titles = e.sqlite.prepare("SELECT title FROM staff_notifications WHERE email=?").all(M("ops")).map((x) => x.title).join("|");
   assert.match(titles, /Yönetime yükseldi: Teknik/); assert.match(titles, /2 saattir yatak bekliyor/);
 });

@@ -67,13 +67,15 @@ const SHIFT_SEED = [
 ] as const;
 
 const REPORT_SEED = [
-  ["RPT-NETWORK", "NETWORK_SUMMARY", "Hastane ağı operasyon özeti", "network", null, null, "Operasyon Yöneticisi", "Her 20 saniye · pilot", "dashboard+csv"],
-  ["RPT-CAPACITY", "CAPACITY", "Kapasite, yatak ve kaynak uygunluğu", "network", null, "YTK", "Yatak Yönetim Koordinatörü", "Her 20 saniye · pilot", "dashboard+csv"],
-  ["RPT-TRANSFER", "TRANSFER", "Sevk ve yetkili karar sonuçları", "network", null, "TRF", "Transfer Merkezi Koordinatörü", "Her 20 saniye · pilot", "dashboard+csv"],
-  ["RPT-DISCHARGE", "DISCHARGE", "Taburculuk tahmini ve darboğazlar", "network", null, "TBR", "Taburculuk Koordinasyon Rolü", "Her 20 saniye · pilot", "dashboard+csv"],
-  ["RPT-SHIFT", "SHIFT", "Vardiya, devir ve birim kapsaması", "network", null, null, "Operasyon Yöneticisi", "Her 20 saniye · pilot", "dashboard+csv"],
-  ["RPT-AUTOMATION", "AUTOMATION", "Otomasyon, retry ve karantina", "network", null, null, "Bilgi Teknolojileri", "Her 20 saniye · pilot", "dashboard+csv"],
+  ["RPT-NETWORK", "NETWORK_SUMMARY", "Hastane ağı operasyon özeti", "network", null, null, "Operasyon Yöneticisi", "Her 20 saniye", "dashboard+csv"],
+  ["RPT-CAPACITY", "CAPACITY", "Kapasite, yatak ve kaynak uygunluğu", "network", null, "YTK", "Yatak Yönetim Koordinatörü", "Her 20 saniye", "dashboard+csv"],
+  ["RPT-TRANSFER", "TRANSFER", "Sevk ve yetkili karar sonuçları", "network", null, "TRF", "Transfer Merkezi Koordinatörü", "Her 20 saniye", "dashboard+csv"],
+  ["RPT-DISCHARGE", "DISCHARGE", "Taburculuk tahmini ve darboğazlar", "network", null, "TBR", "Taburculuk Koordinasyon Rolü", "Her 20 saniye", "dashboard+csv"],
+  ["RPT-SHIFT", "SHIFT", "Vardiya, devir ve birim kapsaması", "network", null, null, "Operasyon Yöneticisi", "Her 20 saniye", "dashboard+csv"],
+  ["RPT-AUTOMATION", "AUTOMATION", "Otomasyon, retry ve karantina", "network", null, null, "Bilgi Teknolojileri", "Her 20 saniye", "dashboard+csv"],
 ] as const;
+/** Rapor tanımları: gerçek kurulumda tablo boşken de rapor indirilebilir. */
+export const REPORT_DEFINITIONS = REPORT_SEED.map(([reference, reportCode, title, scopeType, facilityCode, unitCode, assignedRole]) => ({ reference, reportCode: reportCode as string, title, scopeType: scopeType as string, facilityCode, unitCode: unitCode as string | null, assignedRole }));
 
 const TRANSFER_BASELINE = [
   ["XFR-PILOT-001", "KRM-PİLOT-01", "Kurum-A", "F01", "YOG", "ICU_BED", "Yoğun bakım yatağı", "Acil", "awaiting_decision", "human_decision_required", "Kapasite bilgisi hazır; kabul veya ret kararı yetkili hekimde (eğitim senaryosu)."],

@@ -144,7 +144,7 @@ export function suggestNonClinicalRoute(input: GuidedIntakeInput): GuidedIntakeS
       step: 3,
       unitCode: targetUnitCode,
       label: "Birim Sorumlusu Onayı",
-      role: "Bağımsız Onay / Kontrol (SoD)",
+      role: "Bağımsız onay ve kontrol",
     },
     {
       step: 4,

@@ -10,6 +10,7 @@ import { canHandlePatientContact, decideReview, dispatchNotifications, ensureApp
 import {
   assertBrowserMutation, assertJsonRequest, enforceRateLimit, requireActor, requireOperationalWriter, SecurityError, securityResponse,
 } from "../../../lib/security";
+import { unitIn } from "../../../lib/institution";
 
 export const dynamic = "force-dynamic";
 const DAY = 86_400_000;
@@ -28,13 +29,13 @@ export async function GET(request: Request) {
     const callCenter = actor.role === "call_agent" && actor.unitCodes.includes("CAG");
     const unitFilter = units && !callCenter ? units : null;
     const training=demoEnabled() && new URL(request.url).searchParams.get("mode")!=="live";
-    const docs = unitFilter ? (unitFilter.length ? await db.select().from(physicians).where(inArray(physicians.unitCode, unitFilter)) : []) : await db.select().from(physicians);
+    const docs = unitFilter ? (unitFilter.length ? await db.select().from(physicians).where(unitIn(physicians.unitCode, unitFilter)) : []) : await db.select().from(physicians);
     const since = new Date(Date.now() - DAY);
     const appts = unitFilter
-      ? (unitFilter.length ? await db.select().from(appointments).where(and(inArray(appointments.unitCode, unitFilter), gte(appointments.startsAt, since))).orderBy(appointments.startsAt).limit(300) : [])
+      ? (unitFilter.length ? await db.select().from(appointments).where(and(unitIn(appointments.unitCode, unitFilter), gte(appointments.startsAt, since))).orderBy(appointments.startsAt).limit(300) : [])
       : await db.select().from(appointments).where(gte(appointments.startsAt, since)).orderBy(appointments.startsAt).limit(300);
     const absences = unitFilter
-      ? (unitFilter.length ? await db.select().from(physicianAbsences).where(inArray(physicianAbsences.unitCode, unitFilter)).orderBy(desc(physicianAbsences.createdAt)).limit(30) : [])
+      ? (unitFilter.length ? await db.select().from(physicianAbsences).where(unitIn(physicianAbsences.unitCode, unitFilter)).orderBy(desc(physicianAbsences.createdAt)).limit(30) : [])
       : await db.select().from(physicianAbsences).orderBy(desc(physicianAbsences.createdAt)).limit(30);
     const changes = absences.length ? await db.select().from(appointmentChanges).where(inArray(appointmentChanges.absenceReference, absences.map((a) => a.reference))) : [];
     const apptRefs = [...new Set([...appts.map((a) => a.reference), ...changes.map((c) => c.appointmentReference)])];

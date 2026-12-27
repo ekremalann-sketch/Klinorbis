@@ -226,7 +226,7 @@ export type PilotHeartbeat = {
   totalSteps: number;
   stepLabel: string;
   nextStepAt: string;
-  engine: "KLINORBIS Worker + D1";
+  engine: "Klinorbis";
 };
 
 const BASELINE_CASES = [
@@ -337,7 +337,7 @@ export async function advancePilotAutomation(db: Db, at = new Date()): Promise<P
     totalSteps: STEP_COUNT,
     stepLabel: stepLabel(step, scenario),
     nextStepAt: new Date(cycleStartedAt + (step + 1) * STEP_MS).toISOString(),
-    engine: "KLINORBIS Worker + D1",
+    engine: "Klinorbis",
   };
 }
 
@@ -360,7 +360,7 @@ export function currentPilotHeartbeat(at = new Date()): PilotHeartbeat {
     totalSteps: STEP_COUNT,
     stepLabel: stepLabel(step, scenario),
     nextStepAt: new Date(cycleStartedAt + (step + 1) * STEP_MS).toISOString(),
-    engine: "KLINORBIS Worker + D1",
+    engine: "Klinorbis",
   };
 }
 

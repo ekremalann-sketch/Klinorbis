@@ -4,6 +4,7 @@
 //    her değişiklik denetim kaydına yazılır.
 //  - Talep, hedef birimde sahipsiz görev olarak açılır; işi o birimin sorumlusu dağıtır (Birimim) veya ekipten biri kabul eder.
 //  - İş bitince talep eden kişiye bildirilir; talep eden "tamam" ya da "sorun sürüyor" der (sürüyorsa aynı birime yeniden açılır).
+import { institutionOf, MAIN_INSTITUTION, ownRecord, staffIn, unitIn } from "./institution";
 import { and, desc, eq, inArray, notInArray, sql } from "drizzle-orm";
 import { visibleTask } from "./training-filter";
 import type { getDb } from "../db";
@@ -38,12 +39,12 @@ export async function routeMap(db: Db) {
 }
 
 /** Birim sorumluları (görevlendirmeyi yapan kişiler). Yoksa operasyon yöneticisi dağıtır. */
-export async function dispatchersOf(db: Db, unitCodes: string[]) {
+export async function dispatchersOf(db: Db, unitCodes: string[], institution = MAIN_INSTITUTION) {
   if (!unitCodes.length) return new Map<string, string[]>();
   const rows = await db.select({ unit: unitMemberships.unitCode, label: staffAccounts.displayLabel, email: staffAccounts.email }).from(unitMemberships)
     .innerJoin(staffAccounts, eq(staffAccounts.email, unitMemberships.email))
     // D1 tek sorguda ~100 parametre kabul eder: birim listesi uzunsa filtre bellekte uygulanır.
-    .where(and(unitCodes.length <= 40 ? inArray(unitMemberships.unitCode, unitCodes) : undefined, eq(unitMemberships.active, true), eq(staffAccounts.active, true), eq(staffAccounts.systemRole, "unit_manager")));
+    .where(and(unitCodes.length <= 40 ? unitIn(unitMemberships.unitCode, unitCodes) : undefined, eq(unitMemberships.active, true), eq(staffAccounts.active, true), staffIn(staffAccounts.email, institution), eq(staffAccounts.systemRole, "unit_manager")));
   const wanted = new Set(unitCodes);
   const out = new Map<string, string[]>();
   for (const r of rows) if (wanted.has(r.unit)) out.set(r.unit, [...(out.get(r.unit) ?? []), r.label]);
@@ -51,10 +52,10 @@ export async function dispatchersOf(db: Db, unitCodes: string[]) {
 }
 
 /** Talep aç penceresi için: türler, gideceği birim ve o birimde işi kimin dağıttığı. */
-export async function requestCatalog(db: Db) {
+export async function requestCatalog(db: Db, institution = MAIN_INSTITUTION) {
   const { map } = await routeMap(db);
   const units = [...new Set(map.values())];
-  const disp = await dispatchersOf(db, units);
+  const disp = await dispatchersOf(db, units, institution);
   const groups = [...new Set(REQUEST_TYPES.map((t) => t.group))];
   return groups.map((g) => ({
     group: g,
@@ -73,9 +74,9 @@ export async function routingCenter(db: Db, actor: RequestActor) {
   const allCodes = HOSPITAL_UNITS.map((u) => u.code);
   const disp = await dispatchersOf(db, allCodes);
   const members = await db.select({ unit: unitMemberships.unitCode, email: unitMemberships.email }).from(unitMemberships)
-    .innerJoin(staffAccounts, eq(staffAccounts.email, unitMemberships.email)).where(and(eq(unitMemberships.active, true), eq(staffAccounts.active, true)));
+    .innerJoin(staffAccounts, eq(staffAccounts.email, unitMemberships.email)).where(and(eq(unitMemberships.active, true), eq(staffAccounts.active, true), staffIn(staffAccounts.email, institutionOf(actor))));
   const open = await db.select({ unit: operationalTasks.unitCode, total: sql<number>`count(*)`, unassigned: sql<number>`sum(case when ${operationalTasks.assignedUser} is null then 1 else 0 end)` }).from(operationalTasks)
-    .where(and(inArray(operationalTasks.status, OPEN), visibleTask())).groupBy(operationalTasks.unitCode);
+    .where(and(ownRecord(operationalTasks.institution, actor), inArray(operationalTasks.status, OPEN), visibleTask())).groupBy(operationalTasks.unitCode);
   const countBy = <T,>(xs: T[], key: (x: T) => string) => xs.reduce((m, x) => m.set(key(x), (m.get(key(x)) ?? 0) + 1), new Map<string, number>());
   const memberCount = countBy(members, (m) => m.unit), openCount = new Map(open.map((o) => [o.unit, o.total])), unassigned = new Map(open.map((o) => [o.unit, o.unassigned]));
   const changed = new Map(rows.map((r) => [r.requestCode, r]));
@@ -132,13 +133,13 @@ export async function createRequest(db: Db, actor: RequestActor, input: Record<s
   const unit = findUnit(unitCode);
   const reference = newRef(now), taskRef = `TSK-${reference}`;
   const where = taskLocation({ location: f.location, targetLocation: f.targetLocation, campus: null });
-  const recipients = await unitRecipients(db, unitCode, ["unit_manager"]);
-  const fallback = recipients.length ? recipients : await unitRecipients(db, unitCode);
+  const recipients = await unitRecipients(db, unitCode, ["unit_manager"], institutionOf(actor));
+  const fallback = recipients.length ? recipients : await unitRecipients(db, unitCode, undefined, institutionOf(actor));
   try { await db.batch([
-    db.insert(operationalTasks).values({ reference: taskRef, unitCode, assignedRole: unit.assignedRole, sourceType: "service_request", status: "queued", priority: t.priority,
+    db.insert(operationalTasks).values({ institution: institutionOf(actor), reference: taskRef, unitCode, assignedRole: unit.assignedRole, sourceType: "service_request", status: "queued", priority: t.priority,
       dueAt: new Date(now.getTime() + t.minutes * 60_000), title: t.label, location: where, createdAt: now, updatedAt: now }),
     // NOT NULL guard aborts the entire batch if another request already answered the parent.
-    db.insert(serviceRequests).values({ reference, typeCode: t.code, unitCode, taskReference: taskRef, requesterEmail: parent ? sql<string>`(select requester_email from service_requests where reference=${parent.reference} and requester_email=${actor.email} and status='done')` : actor.email, requesterUnit: actor.unitCodes[0] ?? null,
+    db.insert(serviceRequests).values({ institution: institutionOf(actor), reference, typeCode: t.code, unitCode, taskReference: taskRef, requesterEmail: parent ? sql<string>`(select requester_email from service_requests where reference=${parent.reference} and requester_email=${actor.email} and status='done')` : actor.email, requesterUnit: actor.unitCodes[0] ?? null,
       location: f.location, targetLocation: f.targetLocation, deviceCode: f.deviceCode, note, reopenedFrom, createdAt: now }),
     ...(parent ? [db.update(serviceRequests).set({ status: "reopened", confirmedAt: now }).where(and(eq(serviceRequests.reference, parent.reference), eq(serviceRequests.status, "done")))] : []),
     ...notificationStatements(db, fallback, { kind: "task", title: `Yeni talep: ${t.label}`, detail: `${where ?? unit.name}${note ? ` · ${note}` : ""}`, path: "/birimim", key: `request:${reference}` }, now),
@@ -150,14 +151,14 @@ export async function createRequest(db: Db, actor: RequestActor, input: Record<s
     }
     throw error;
   }
-  const dispatcher = (await dispatchersOf(db, [unitCode])).get(unitCode)?.join(", ") ?? null;
+  const dispatcher = (await dispatchersOf(db, [unitCode], institutionOf(actor))).get(unitCode)?.join(", ") ?? null;
   return { reference, unit: unit.name, dispatcher,
     next: `${unit.name} birimine iletildi. ${dispatcher ? `İşi birim sorumlusu (${dispatcher}) dağıtır.` : "Birim sorumlusu tanımlı değil; birim ekibi ve operasyon yöneticisi görür."} İş bitince size bildirilir.` };
 }
 
 /** Talebe bağlı görev tamamlandı (görevi üstlenen kişi). */
 export async function completeRequestTask(db: Db, actor: RequestActor, taskRef: string, now = new Date(), evidence = "") {
-  const [t] = await db.select().from(operationalTasks).where(eq(operationalTasks.reference, taskRef)).limit(1);
+  const [t] = await db.select().from(operationalTasks).where(and(eq(operationalTasks.reference, taskRef), ownRecord(operationalTasks.institution, actor))).limit(1);
   if (!t) throw new SecurityError(404, "İş bulunamadı.", "TASK_NOT_FOUND");
   if (!canAccessUnit(actor, t.unitCode)) throw new SecurityError(403, "Bu iş biriminizin dışında.", "UNIT_ACCESS_DENIED");
   if (t.assignedUser !== actor.email) throw new SecurityError(403, t.assignedUser ? "Yalnız işi üstlenen kişi tamamlayabilir." : "Önce işi kabul edin.", "NOT_OWNER");

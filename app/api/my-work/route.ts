@@ -1,3 +1,4 @@
+import { isMain } from "../../../lib/institution";
 import { getDb } from "../../../db";
 import { confirmFault, reportFault } from "../../../lib/fault-report";
 import { confirmRequest, createRequest } from "../../../lib/routing";
@@ -11,7 +12,7 @@ export const dynamic = "force-dynamic";
 // POST { action: accept|start|complete|inspect|block|unblock|help|handoff|handoff.decide|request|request.confirm|fault.report|fault.confirm, … }
 export async function GET(request: Request) {
   try {
-    const actor = await requireActor(request);
+    const actor = await requireActor(request, "kurum");
     await enforceRateLimit(request, actor, "mywork.read", 120, 60);
     return Response.json(await myWork(getDb(), actor), { headers: { "cache-control": "no-store, private" } });
   } catch (error) {
@@ -25,13 +26,15 @@ export async function POST(request: Request) {
   try {
     assertJsonRequest(request, 4096);
     assertBrowserMutation(request);
-    const actor = await requireActor(request);
+    const actor = await requireActor(request, "kurum");
     requireOperationalWriter(actor);
     await enforceRateLimit(request, actor, "mywork.write", 60, 60);
     const b = await request.json() as Record<string, unknown>;
     const db = getDb();
     const ref = str(b.reference);
     let result: unknown;
+    // Arıza kaydı ana kurumun bakım akışını başlatır; o akışta kurum ayrımı yoktur.
+    if (String(b.action).startsWith("fault.") && !isMain(actor)) throw new SecurityError(403, "Arıza bildirimi kurumunuzda kullanıma açık değil; teknik birime talep açın.", "INSTITUTION_MODULE_CLOSED");
     switch (b.action) {
       case "accept": result = await acceptTask(db, actor, ref); break;
       case "start": result = await startTask(db, actor, ref); break;

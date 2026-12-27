@@ -2,6 +2,7 @@
 // periyodik kontroller ve DÖF terminleri. Yalnız haber verir: iş atamaz, kapatmaz, klinik öncelik üretmez.
 //
 // Her eşik için ops_reminders satırı ile bildirimler aynı atomik yazımdadır; satır varsa bildirim yeniden üretilmez.
+import { MAIN_INSTITUTION } from "./institution";
 import { sql } from "drizzle-orm";
 import type { getDb } from "../db";
 import { opsReminders } from "../db/schema";
@@ -36,17 +37,19 @@ const cache = (load: (unit: string) => Promise<string[]>) => { const seen = new 
 export async function runOpsReminders(db: Db, now = new Date()) {
   if (await automationStopped(db)) return { sent: 0, paused: true };
   const t = now.getTime();
-  const ops = await roleRecipients(db, "operations_manager");
-  const managers = cache(async (unit) => { const own = await unitRecipients(db, unit, ["unit_manager"]); return own.length ? own : ops; });
+  // Alıcılar kaydın kurumundan seçilir; anahtar "kurum|birim" biçimindedir.
+  const opsOf = cache((institution) => roleRecipients(db, "operations_manager", institution));
+  const managersOf = cache(async (key) => { const [institution, unit] = key.split("|"); const own = await unitRecipients(db, unit, ["unit_manager"], institution); return own.length ? own : opsOf(institution); });
+  const managers = (institution: string, unit: string) => managersOf(`${institution}|${unit}`);
   let sent = 0;
 
   // 1) Süreç zincirleri: hedef aşılınca birim sorumlusu (ve işi üstlenen), 30 dk sonra operasyon yöneticisi.
   for (const level of [1, 2] as const) {
-    const chains = await db.all<{ reference: string; title: string; current_unit_code: string; current_owner: string | null; sla_due_at: number; visit_reference: string | null; step_kind: string | null }>(sql`SELECT reference,title,current_unit_code,current_owner,sla_due_at,visit_reference,step_kind FROM process_chains c
+    const chains = await db.all<{ reference: string; title: string; current_unit_code: string; current_owner: string | null; sla_due_at: number; visit_reference: string | null; step_kind: string | null; institution: string }>(sql`SELECT reference,title,current_unit_code,current_owner,sla_due_at,visit_reference,step_kind,institution FROM process_chains c
       WHERE status IN ('acik','islemde','onay_bekliyor') AND sla_due_at<=${t - (level - 1) * REMINDER_SECOND_MINUTES * MIN} AND ${pending(sql`'chain-late:'||c.reference||':'||c.current_unit_code||':'||${level}`)} ORDER BY sla_due_at LIMIT ${BATCH}`);
     for (const c of chains) {
       const late = Math.floor((t - c.sla_due_at) / MIN), unit = unitLabelOf(c.current_unit_code);
-      const to = level === 1 ? [...await managers(c.current_unit_code), ...(c.current_owner ? [c.current_owner] : [])] : ops;
+      const to = level === 1 ? [...await managers(c.institution, c.current_unit_code), ...(c.current_owner ? [c.current_owner] : [])] : await opsOf(c.institution);
       sent += await once(db, `chain-late:${c.reference}:${c.current_unit_code}:${level}`, to, { kind: "escalation", title: level === 1 ? `Geciken iş: ${unit}` : `Yönetime yükseldi: ${unit}`, detail: `${c.title} · hedef süre ${minutesText(late)} aşıldı.`, path: chainPathOf({ reference: c.reference, visitReference: c.visit_reference, stepKind: c.step_kind }) }, now);
     }
   }
@@ -55,16 +58,15 @@ export async function runOpsReminders(db: Db, now = new Date()) {
   const admissions = await db.all<{ tenant: string; id: string; patient: string; target_unit: string; arrived_at: number; decided_at: number; recorded_by: string }>(sql`SELECT tenant,id,patient,target_unit,arrived_at,decided_at,recorded_by FROM simops_admissions
     WHERE placed_at IS NULL AND (decided_at<=${t - DECISION_WARN_MIN * MIN} OR arrived_at<=${t - ER_WARN_MIN * MIN}) ORDER BY decided_at LIMIT ${BATCH}`);
   const sentKeys = admissions.length ? new Set((await db.all<{ key: string }>(sql`SELECT key FROM ops_reminders WHERE key LIKE 'adm:%' AND created_at>${t - 7 * 24 * HOUR}`)).map((r) => r.key)) : new Set<string>();
-  const bedCoordinators = admissions.length ? await unitRecipients(db, "YTK") : [];
   for (const a of admissions) {
     const timer = admissionTimer(a, t);
     const ready = (await db.all<{ id: string }>(sql`SELECT b.id FROM simops_beds b WHERE b.tenant=${a.tenant} AND b.unit=${a.target_unit} AND ${bedReadySql(t)} ORDER BY b.state_since, b.id LIMIT 3`)).map((b) => b.id);
     const bedText = ready.length ? `Uygun yatak var: ${ready.join(", ")}.` : "Hedef birimde şu an hazır yatak görünmüyor.";
-    const near = [...await managers(a.target_unit), ...bedCoordinators, a.recorded_by];
+    const ops = await opsOf(a.tenant), near = [...await managers(a.tenant, a.target_unit), ...await unitRecipients(db, "YTK", undefined, a.tenant), a.recorded_by];
     const steps: [string, boolean, string[], string, string][] = [
-      ["d90", timer.decisionMinutes >= DECISION_WARN_MIN, near, "Yatış kararı 2 saate yaklaşıyor", `karardan beri ${minutesText(timer.decisionMinutes)}`],
+      ["d90", timer.decisionMinutes >= DECISION_WARN_MIN && timer.decisionMinutes < DECISION_LIMIT_MIN, near, "Yatış kararı 2 saate yaklaşıyor", `karardan beri ${minutesText(timer.decisionMinutes)}`],
       ["d120", timer.decisionMinutes >= DECISION_LIMIT_MIN, [...near, ...ops], ready.length ? "Yatış nakli 2 saati aştı" : "Yatış 2 saattir yatak bekliyor", `karardan beri ${minutesText(timer.decisionMinutes)}`],
-      ["e6", timer.erMinutes >= ER_WARN_MIN, near, "Acilde kalış 8 saate yaklaşıyor", `gelişten beri ${minutesText(timer.erMinutes)}`],
+      ["e6", timer.erMinutes >= ER_WARN_MIN && timer.erMinutes < ER_LIMIT_MIN, near, "Acilde kalış 8 saate yaklaşıyor", `gelişten beri ${minutesText(timer.erMinutes)}`],
       ["e8", timer.erMinutes >= ER_LIMIT_MIN, [...near, ...ops], "Acilde kalış 8 saati aştı", `gelişten beri ${minutesText(timer.erMinutes)}`],
     ];
     for (const [step, due, to, title, text] of steps) {
@@ -75,24 +77,24 @@ export async function runOpsReminders(db: Db, now = new Date()) {
 
   // 3) Tıbbi atık: azami depo süresinin %80'i ve sonu.
   for (const [step, factor] of [["80", 0.8], ["100", 1]] as const) {
-    const bags = await db.all<{ reference: string; unit_code: string; bag_tag: string; stored_at: number; max_hours: number }>(sql`SELECT reference,unit_code,bag_tag,stored_at,max_hours FROM medical_waste_logs w
+    const bags = await db.all<{ reference: string; unit_code: string; bag_tag: string; stored_at: number; max_hours: number; institution: string }>(sql`SELECT institution,reference,unit_code,bag_tag,stored_at,max_hours FROM medical_waste_logs w
       WHERE status='depoda' AND stored_at + max_hours*${HOUR * factor} <= ${t} AND ${pending(sql`'waste:'||w.reference||':'||w.max_hours||':'||${step}`)} ORDER BY stored_at LIMIT ${BATCH}`);
     for (const w of bags) {
       const left = Math.round((w.stored_at + w.max_hours * HOUR - t) / HOUR);
-      const officers = await unitRecipients(db, "CEV");
-      sent += await once(db, `waste:${w.reference}:${w.max_hours}:${step}`, [...await managers(w.unit_code), ...officers, ...(step === "100" ? ops : [])], { kind: "escalation", title: step === "100" ? "Tıbbi atık depo süresi doldu" : "Tıbbi atık depo süresi dolmak üzere", detail: `${w.bag_tag} · ${unitLabelOf(w.unit_code)} · ${step === "100" ? `azami ${w.max_hours} saat aşıldı` : `kalan ${Math.max(0, left)} saat`}.`, path: "/sks-kalite?sekme=waste" }, now);
+      const officers = await unitRecipients(db, "CEV", undefined, w.institution);
+      sent += await once(db, `waste:${w.reference}:${w.max_hours}:${step}`, [...await managers(w.institution, w.unit_code), ...officers, ...(step === "100" ? await opsOf(w.institution) : [])], { kind: "escalation", title: step === "100" ? "Tıbbi atık depo süresi doldu" : "Tıbbi atık depo süresi dolmak üzere", detail: `${w.bag_tag} · ${unitLabelOf(w.unit_code)} · ${step === "100" ? `azami ${w.max_hours} saat aşıldı` : `kalan ${Math.max(0, left)} saat`}.`, path: "/sks-kalite?sekme=waste" }, now);
     }
   }
 
   // 4) Sonraki kontrol günü geçti ve aynı kontrol yeniden yapılmadı.
-  const checks = await db.all<{ reference: string; title: string; unit_code: string; period: string }>(sql`SELECT reference,title,unit_code,period FROM sks_periodic_checks c WHERE due_at<=${t} AND due_at>${t - 30 * 24 * HOUR}
-    AND NOT EXISTS (SELECT 1 FROM sks_periodic_checks n WHERE n.unit_code=c.unit_code AND n.category=c.category AND n.title=c.title AND n.created_at>c.created_at)
+  const checks = await db.all<{ reference: string; title: string; unit_code: string; period: string; institution: string }>(sql`SELECT institution,reference,title,unit_code,period FROM sks_periodic_checks c WHERE due_at<=${t} AND due_at>${t - 30 * 24 * HOUR}
+    AND NOT EXISTS (SELECT 1 FROM sks_periodic_checks n WHERE n.institution=c.institution AND n.unit_code=c.unit_code AND n.category=c.category AND n.title=c.title AND n.created_at>c.created_at)
     AND ${pending(sql`'sks-due:'||c.reference`)} ORDER BY due_at LIMIT ${BATCH}`);
-  for (const c of checks) sent += await once(db, `sks-due:${c.reference}`, await managers(c.unit_code), { kind: "task", title: `Periyodik kontrol günü geldi: ${unitLabelOf(c.unit_code)}`, detail: `${c.title} · ${c.period}`, path: "/sks-kalite" }, now);
+  for (const c of checks) sent += await once(db, `sks-due:${c.reference}`, await managers(c.institution, c.unit_code), { kind: "task", title: `Periyodik kontrol günü geldi: ${unitLabelOf(c.unit_code)}`, detail: `${c.title} · ${c.period}`, path: "/sks-kalite" }, now);
 
   // 5) DÖF termini geçti.
-  const actions = await db.all<{ reference: string; owner_unit: string; summary: string }>(sql`SELECT reference,owner_unit,summary FROM quality_incidents i WHERE status='dof_acildi' AND action_due_at<=${t} AND ${pending(sql`'dof-due:'||i.reference`)} LIMIT ${BATCH}`);
-  for (const i of actions) sent += await once(db, `dof-due:${i.reference}`, [...await managers(i.owner_unit), ...await unitRecipients(db, "KLT", ["unit_manager"])], { kind: "escalation", title: `DÖF termini geçti: ${unitLabelOf(i.owner_unit)}`, detail: i.summary, path: "/sks-kalite?sekme=incidents" }, now);
+  const actions = await db.all<{ reference: string; owner_unit: string; summary: string; institution: string }>(sql`SELECT institution,reference,owner_unit,summary FROM quality_incidents i WHERE status='dof_acildi' AND action_due_at<=${t} AND ${pending(sql`'dof-due:'||i.reference`)} LIMIT ${BATCH}`);
+  for (const i of actions) sent += await once(db, `dof-due:${i.reference}`, [...await managers(i.institution, i.owner_unit), ...await unitRecipients(db, "KLT", ["unit_manager"], i.institution)], { kind: "escalation", title: `DÖF termini geçti: ${unitLabelOf(i.owner_unit)}`, detail: i.summary, path: "/sks-kalite?sekme=incidents" }, now);
 
   // 6) Depo: miadı geçen parti ve kurumun belirlediği uyarı gününe giren parti (ayar yoksa yalnız geçmiş miat).
   const day = (ms: number) => new Date(ms + 3 * HOUR).toISOString().slice(0, 10), today = day(t);
@@ -102,7 +104,7 @@ export async function runOpsReminders(db: Db, now = new Date()) {
     WHERE l.qty>0 AND i.active=1 AND l.expires_on IS NOT NULL AND (l.expires_on<${today} OR l.expires_on<=${limit}) AND ${pending(sql`'stock-exp:'||l.id||':'||CASE WHEN l.expires_on<${today} THEN 'gecti' ELSE 'yakin' END`)} ORDER BY l.expires_on LIMIT ${BATCH}`);
   for (const l of lots) {
     const expired = l.expires_on < today;
-    sent += await once(db, `stock-exp:${l.id}:${expired ? "gecti" : "yakin"}`, await managers(l.store_unit), { kind: expired ? "escalation" : "task", title: expired ? "Miadı geçen malzeme" : "Miadı yaklaşan malzeme", detail: `${l.name} · parti ${l.lot} · ${l.qty} ${l.unit_label} · ${l.expires_on.split("-").reverse().join(".")}`, path: "/depo" }, now);
+    sent += await once(db, `stock-exp:${l.id}:${expired ? "gecti" : "yakin"}`, await managers(MAIN_INSTITUTION, l.store_unit), { kind: expired ? "escalation" : "task", title: expired ? "Miadı geçen malzeme" : "Miadı yaklaşan malzeme", detail: `${l.name} · parti ${l.lot} · ${l.qty} ${l.unit_label} · ${l.expires_on.split("-").reverse().join(".")}`, path: "/depo" }, now);
   }
 
   return { sent, paused: false };

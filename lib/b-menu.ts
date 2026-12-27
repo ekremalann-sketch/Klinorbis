@@ -3,6 +3,7 @@
 // Ürün dışı ekranlar (hasta talepleri, randevu, hekim yokluğu, çağrı, akışlar, sanal hastane, otomasyon…) menüde yoktur.
 
 import { HOSPITAL_UNITS } from "./hospital-units";
+import { MAIN_INSTITUTION } from "./institution-names";
 import { groupOf } from "./unit-directory";
 
 export type BScreenKey = "bugun" | "yatak" | "temizlik" | "temizlik-kontrol" | "tasima" | "tasima-dagitim" | "transfer" | "ariza" | "devir" | "komuta" | "raporlar" | "ayarlar";
@@ -80,7 +81,9 @@ export function bMenu(menuRole: string, unitRoles?: readonly string[]): BScreen[
 // Ortak kabuk menüsü: uygulamanın bütün ekranları (panel, izleme, yatak, SKS, telefon ekranları…) menüsünü ve açılış
 // ekranını yalnız buradan alır. Yetki sunucuda ayrıca uygulanır; menü kolaylıktır.
 export type AppMenuItem = { key: string; label: string; href: string; group: string };
-export type MenuActor = { role: string; unitCodes?: readonly string[]; unitRoles?: readonly string[] };
+export type MenuActor = { role: string; unitCodes?: readonly string[]; unitRoles?: readonly string[]; institution?: string };
+/** Kurum ayrımı tamamlanan ekranlar: ana kurum dışındaki personele yalnız bunlar sunulur (API sınırı ayrıca uygulanır). */
+const MULTI_INSTITUTION = new Set(["/birimim", "/islerim", "/temizlik", "/tasima", "/yatak", "/hbys#tasima", "/hbys#devir", "/izleme", "/sks-kalite", "/reports"]);
 
 const GROUP = { mine: "Benim işim", flow: "Hasta akışı", modules: "Kurumsal modüller", admin: "Yönetim ve ayarlar" } as const;
 const item = (group: string, key: string, label: string, href: string): AppMenuItem => ({ key, label, href, group });
@@ -95,6 +98,10 @@ const usesFlow = (units: readonly string[]) => units.some((u) => FLOW_UNITS.has(
 const unitKind = (code: string) => HOSPITAL_UNITS.find((u) => u.code === code)?.kind ?? "operational";
 
 export function appMenu(actor: MenuActor): AppMenuItem[] {
+  const all = fullMenu(actor);
+  return !actor.institution || actor.institution === MAIN_INSTITUTION ? all : all.filter((entry) => MULTI_INSTITUTION.has(entry.href));
+}
+function fullMenu(actor: MenuActor): AppMenuItem[] {
   const units = actor.unitCodes ?? [], out: AppMenuItem[] = [];
   const add = (group: string, key: string, label: string, href: string) => { if (!out.some((x) => x.href === href)) out.push(item(group, key, label, href)); };
   const manager = actor.role === "unit_manager", admin = actor.role === "operations_manager";

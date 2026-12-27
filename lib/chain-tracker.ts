@@ -17,6 +17,7 @@ import {
   unitLabelOf,
   type IntakeChannel,
 } from "./guided-intake";
+import { institutionOf, ownRecord } from "./institution";
 import { notificationStatements, roleRecipients, unitRecipients } from "./notifications";
 import { maskEmail, redactForDisplay, redactPII, redactTitle } from "./privacy";
 import {
@@ -217,7 +218,7 @@ function serializeChain(actor: RequestActor, row: ChainRow, hops: HopRow[], nowM
 /** Görünürlük veritabanında uygulanır: sayfa numarası değiştirmek başka birimin kaydını açmaz, yoğun kurumda
  *  küçük birimin kaydı başka birimlerin kayıtları arasında kaybolmaz. */
 function visibleChains(actor: RequestActor): SQL {
-  return sql`(${visibleByUnit(actor)} AND (process_chains.step_kind IS NULL OR NOT EXISTS (SELECT 1 FROM simops_members m WHERE m.email=${actor.email}) OR EXISTS (SELECT 1 FROM simops_members m WHERE m.email=${actor.email} AND m.tenant='SIM-KURUM-A')))`;
+  return sql`(${ownRecord(sql`process_chains.institution`, actor)} AND ${visibleByUnit(actor)})`;
 }
 function visibleByUnit(actor: RequestActor): SQL {
   if (actor.canSeeAllUnits) return sql`1=1`;
@@ -319,8 +320,8 @@ async function commitChange(db: Db, actor: RequestActor, c: Change) {
 const chainPath = (reference: string) => `/izleme?kayit=${reference}`;
 /** Birime iş düştüğünde bütün etkin üyelere; üye yoksa operasyon yöneticisine haber verilir. */
 async function unitNotice(db: Db, actor: RequestActor, unitCode: string, reference: string, title: string, detail: string, key: string, now: Date, roles?: string[]) {
-  let to = await unitRecipients(db, unitCode, roles);
-  if (!to.length) to = await roleRecipients(db, "operations_manager");
+  let to = await unitRecipients(db, unitCode, roles, institutionOf(actor));
+  if (!to.length) to = await roleRecipients(db, "operations_manager", institutionOf(actor));
   return notificationStatements(db, to.filter((e) => e !== actor.email), { kind: "task", title, detail, path: chainPath(reference), key }, now);
 }
 const personNotice = (db: Db, actor: RequestActor, emails: (string | null)[], reference: string, title: string, detail: string, key: string, now: Date) =>
@@ -334,7 +335,7 @@ export function openStepParts(db: Db, actor: RequestActor, s: StepInput, now: Da
     reference,
     statements: [
       db.insert(processChains).values({
-        reference, sourceChannel: "Uygulama", callerRef: s.caller, requestTypeCode: s.stepKind, title: s.title, location: s.location ?? null, intakeActor: actor.email,
+        institution: institutionOf(actor), reference, sourceChannel: "Uygulama", callerRef: s.caller, requestTypeCode: s.stepKind, title: s.title, location: s.location ?? null, intakeActor: actor.email,
         currentUnitCode: s.toUnit, currentOwner: null, status: "acik", slaDueAt: s.targetMinutes ? new Date(now.getTime() + s.targetMinutes * 60_000) : null,
         createdAt: now, updatedAt: now, closedAt: null, visitReference: s.visitReference ?? null, stepKind: s.stepKind, priority: s.priority ?? null,
       }),
@@ -392,6 +393,7 @@ export async function createChain(
     db,
     [
       db.insert(processChains).values({
+        institution: institutionOf(actor),
         reference,
         sourceChannel: input.sourceChannel,
         callerRef: maskedCaller,
@@ -451,6 +453,7 @@ export async function createChain(
 
 async function openChain(db: Db, actor: RequestActor, reference: string, closedMessage: string) {
   const found = await getChainWithHops(db, reference);
+  if (found.chain.institution !== institutionOf(actor)) throw new SecurityError(404, "İzleme zinciri bulunamadı.", "CHAIN_NOT_FOUND");
   requireUnitAccess(actor, found.chain.currentUnitCode);
   if (CLOSED_STATUSES.has(found.chain.status)) throw new SecurityError(409, closedMessage, "CHAIN_CLOSED");
   if (found.chain.stepKind) throw new SecurityError(409, found.chain.stepKind === "depo" ? "Bu istek Depo ekranından yürütülür." : "Bu adım Hasta akışı ekranından yürütülür.", "STEP_MANAGED");
@@ -480,8 +483,8 @@ export async function completeChain(db: Db, actor: RequestActor, reference: stri
   const now = new Date();
   // Birimde işe karışmamış yetkili yoksa onay operasyon yöneticisine düşer.
   const involved = new Set([chain.intakeActor, actor.email, ...hops.filter((h) => h.action !== "onaylandi" && h.action !== "geri_gonderildi").flatMap((h) => [h.givenBy, h.receivedBy])]);
-  const unitApprovers = (await unitRecipients(db, chain.currentUnitCode, ["unit_manager", "clinician"])).filter((e) => !involved.has(e));
-  const approvers = unitApprovers.length ? unitApprovers : await roleRecipients(db, "operations_manager");
+  const unitApprovers = (await unitRecipients(db, chain.currentUnitCode, ["unit_manager", "clinician"], institutionOf(actor))).filter((e) => !involved.has(e));
+  const approvers = unitApprovers.length ? unitApprovers : await roleRecipients(db, "operations_manager", institutionOf(actor));
   return commitChange(db, actor, {
     chain, hops, now,
     set: { status: "onay_bekliyor" },
@@ -504,6 +507,8 @@ export async function approveChain(db: Db, actor: RequestActor, reference: strin
   const { chain, hops } = await openChain(db, actor, reference, "Kapanmış süreç onaylanamaz.");
   requireIndependentApprover(actor, chain, hops);
   if (!chain.currentOwner || chain.status === "acik") throw new SecurityError(409, "Kabul edilmemiş iş onaylanamaz.", "NOT_ACCEPTED");
+  // Onay düğmesine basılırken iş başka onaylayan tarafından geri gönderilmiş olabilir; geri dönen iş ara onay almaz.
+  if (hops.at(-1)?.action === "geri_gonderildi") throw new SecurityError(409, "İş eksik gerekçesiyle geri gönderildi; görevli yeniden tamamlayınca onaylanır.", "SENT_BACK");
   if (approvedThisStage(hops, actor.email)) throw new SecurityError(409, "Bu aşama için onayınız zaten kayıtlı.", "ALREADY_APPROVED");
   let nextUnit: string | null = null;
   if (typeof input.nextUnitCode === "string" && input.nextUnitCode.trim()) {

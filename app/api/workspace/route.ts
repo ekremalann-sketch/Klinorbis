@@ -8,7 +8,7 @@ export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
   try {
-    const actor = await requireActor(request);
+    const actor = await requireActor(request, "kurum");
     try {
       await enforceRateLimit(request, actor, "workspace.read", 180, 60);
     } catch (error) {

@@ -1,6 +1,7 @@
 // KG1 (adım 1): varlık kaydı. Her cihaz ve ekipmanın tek kimliği (kod + QR), sahibi, yeri, durumu ve bakım/kalibrasyon vadesi.
 // Yetki sunucuda: kayıt ve güncelleme yalnız operasyon yöneticisi (her birim) veya birim sorumlusu (yalnız kendi birimi).
 // Okuma birimle sınırlıdır. Her değişiklik denetim kaydına yazılır. Klinik bilgi tutulmaz, klinik karar üretilmez.
+import { institutionOf, institutionsOfStaff } from "./institution";
 import { getDb } from "../db";
 import { auditHeadConflict, auditRows, auditStatements, type AuditEntry } from "./audit";
 import { notificationStatements } from "./notifications";
@@ -185,7 +186,7 @@ export async function assignCustody(actor: RequestActor, input: Record<string, u
   if (a.status === "hurda") throw new SecurityError(409, "Hurdaya ayrılan varlık zimmetlenemez.", "ASSET_STATE");
   const email = typeof input.email === "string" ? input.email.trim().toLowerCase().slice(0, 200) : "";
   const staff = await d1().prepare("SELECT email FROM staff_accounts WHERE email=? AND active=1").bind(email).first<string>("email");
-  if (!staff) throw new SecurityError(400, "Zimmet verilecek kişi etkin personel listesinde yok.", "INVALID_INPUT");
+  if (!staff || !(await institutionsOfStaff(getDb(), email)).includes(institutionOf(actor))) throw new SecurityError(400, "Zimmet verilecek kişi etkin personel listesinde yok.", "INVALID_INPUT");
   // Zimmet satırı, personele bildirim ve denetim kaydı tek işlemde yazılır; biri yazılamazsa hiçbiri kalmaz.
   const change = d1().prepare("INSERT INTO asset_custody(asset_code,holder_email,given_by,given_at) VALUES(?,?,?,?)").bind(a.code, email, actor.email, now);
   const notify = notificationStatements(getDb(), [email], { kind: "task", title: "Zimmet onayınız bekleniyor", detail: `${a.code} ${a.name}`, path: `/varliklar?kod=${a.code}`, key: `custody:${a.code}:${now}` }, new Date(now)).map(toD1);

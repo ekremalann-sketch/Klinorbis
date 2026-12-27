@@ -14,7 +14,7 @@ export default async function WorkspaceEntry() {
   let home: string | null = null;
   let problem: "norole" | "unavailable" = "unavailable";
   try {
-    const actor = await requireActor(new Request("https://klinorbis.local/workspace", { headers: await headers() }));
+    const actor = await requireActor(new Request("https://klinorbis.local/workspace", { headers: await headers() }), "kurum");
     home = appHome(actor);
   } catch (error) {
     home = null;

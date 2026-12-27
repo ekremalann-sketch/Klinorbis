@@ -5,6 +5,7 @@ import type { getDb } from "../db";
 import { countChains, listChains, type ChainFilters, type ChainHopDTO, type ChainStatus, type HopAction, type ProcessChainDTO } from "./chain-tracker";
 import { computeFlowEfficiencyKpis } from "./flow-analytics";
 import { unitLabelOf } from "./guided-intake";
+import { ownRecord } from "./institution";
 import { maskEmail } from "./privacy";
 import type { RequestActor } from "./security";
 import { requestType } from "./unit-directory";
@@ -18,7 +19,7 @@ type RequestRow = {
 
 function requestWhere(actor: RequestActor, f: ChainFilters): SQL {
   const units = sql`(SELECT value FROM json_each(${JSON.stringify(actor.unitCodes)}))`;
-  const parts: SQL[] = [actor.canSeeAllUnits ? sql`1=1` : sql`(r.requester_email=${actor.email} OR t.assigned_user=${actor.email} OR r.unit_code IN ${units} OR r.requester_unit IN ${units})`];
+  const parts: SQL[] = [ownRecord(sql`r.institution`, actor), actor.canSeeAllUnits ? sql`1=1` : sql`(r.requester_email=${actor.email} OR t.assigned_user=${actor.email} OR r.unit_code IN ${units} OR r.requester_unit IN ${units})`];
   const on = (v?: string | null): v is string => !!v && v !== "all";
   if (on(f.unitCode)) parts.push(sql`r.unit_code=${f.unitCode}`);
   if (on(f.reference)) parts.push(sql`r.reference=${f.reference}`);

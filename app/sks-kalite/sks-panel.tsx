@@ -218,8 +218,8 @@ export default function SksPanel() {
     <CorporateShell
       activePath="/sks-kalite"
       moduleTitle="SKS & Kalite"
-      badgeText="SKS · SoD"
-      subtitle="Sağlıkta Kalite Standartları (SKS) · Görevler Ayrılığı (SoD) ve Değişmez Denetim İzi"
+      badgeText="SKS ve kalite"
+      subtitle="Sağlıkta Kalite Standartları (SKS) · bağımsız onay ve denetim izi"
     >
       <div className="sks-shell">
         <main className="sks-main">
@@ -324,7 +324,7 @@ export default function SksPanel() {
             </section>
 
             <section className="sks-card">
-              <h2>Kontrol Listesi &amp; Bağımsız Doğrulama (SoD)</h2>
+              <h2>Kontrol listesi ve bağımsız doğrulama</h2>
               <p className="sks-sub">Ölçümü yapan personel kendi kaydını doğrulayamaz; ikinci bir yetkili onayı gereklidir.</p>
               <div className="sks-list">
                 {!data?.checks.length && <p className="sks-sub">Henüz periyodik kontrol kaydı bulunmuyor.</p>}
@@ -364,7 +364,7 @@ export default function SksPanel() {
                             )
                           }
                         >
-                          Onayla (SoD)
+                          Bağımsız onayla
                         </button>
                         <button
                           type="button"
@@ -496,7 +496,7 @@ export default function SksPanel() {
           <div className="sks-grid">
             <section className="sks-card">
               <h2>Yeni Kalite Dokümanı</h2>
-              <p className="sks-sub">Yazar kendi dokümanını onaylayamaz (SoD); birim veya operasyon yöneticisi onayı gerekir.</p>
+              <p className="sks-sub">Yazar kendi dokümanını onaylayamaz; birim veya operasyon yöneticisi onayı gerekir.</p>
               <form
                 className="sks-form"
                 onSubmit={(e: FormEvent) => {
@@ -586,7 +586,7 @@ export default function SksPanel() {
                             )
                           }
                         >
-                          Onayla (SoD)
+                          Bağımsız onayla
                         </button>
                         <button
                           type="button"

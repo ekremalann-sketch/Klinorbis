@@ -1,7 +1,8 @@
 // Personel iş yükü dengesi: birim başına açık iş, geciken iş, kişi başına düşen iş ve "işi kime verelim" önerisi.
 // Öneri yalnız öneridir; atamayı birim sorumlusu veya operasyon yöneticisi yapar. Atanan kişiye bildirim gider.
 // Pilot/eğitim görevleri ve sistem (otomasyon) kullanıcıları hesaba katılmaz.
-import { and, eq, inArray, isNull, notInArray, sql } from "drizzle-orm";
+import { institutionOf, ownRecord, staffIn, unitIn } from "./institution";
+import { and, eq, isNull, notInArray, sql } from "drizzle-orm";
 import type { getDb } from "../db";
 import { operationalTasks, staffAccounts, unitMemberships } from "../db/schema";
 import { auditStatements } from "./audit";
@@ -30,10 +31,10 @@ export async function workloadView(db: Db, actor: RequestActor, now = new Date()
   if (!unitCodes.length) return { units: [], suggestions: [], canAssign: false, threshold: BUSY_PER_PERSON };
   const [tasks, members] = await Promise.all([
     db.select({ reference: operationalTasks.reference, unitCode: operationalTasks.unitCode, assignedUser: operationalTasks.assignedUser, dueAt: operationalTasks.dueAt, priority: operationalTasks.priority, escalationLevel: operationalTasks.escalationLevel, sourceType: operationalTasks.sourceType })
-      .from(operationalTasks).where(and(inArray(operationalTasks.unitCode, unitCodes), notInArray(operationalTasks.status, CLOSED), sql`${operationalTasks.sourceType} not like 'pilot_%'`, sql`not exists (select 1 from call_sessions c where c.reference = ${operationalTasks.callReference} and c.training = 1)`)).limit(2000),
+      .from(operationalTasks).where(and(ownRecord(operationalTasks.institution, actor), unitIn(operationalTasks.unitCode, unitCodes), notInArray(operationalTasks.status, CLOSED), sql`${operationalTasks.sourceType} not like 'pilot_%'`, sql`not exists (select 1 from call_sessions c where c.reference = ${operationalTasks.callReference} and c.training = 1)`)).limit(2000),
     db.select({ email: unitMemberships.email, unitCode: unitMemberships.unitCode, label: staffAccounts.displayLabel, role: staffAccounts.systemRole }).from(unitMemberships)
       .innerJoin(staffAccounts, eq(staffAccounts.email, unitMemberships.email))
-      .where(and(inArray(unitMemberships.unitCode, unitCodes), eq(unitMemberships.active, true), eq(staffAccounts.active, true), notInArray(staffAccounts.systemRole, ["privacy_officer", "security_officer"]))),
+      .where(and(unitIn(unitMemberships.unitCode, unitCodes), eq(unitMemberships.active, true), eq(staffAccounts.active, true), staffIn(staffAccounts.email, institutionOf(actor)), notInArray(staffAccounts.systemRole, ["privacy_officer", "security_officer"]))),
   ]);
   const units = unitCodes.map((code) => {
     const own = tasks.filter((t) => t.unitCode === code);
@@ -66,12 +67,12 @@ export type AssignOptions = { confirmOffShift?: boolean; confirmReassign?: boole
 /** İşi birimdeki bir kişiye ata. Yetki: o birimin sorumlusu veya operasyon yöneticisi. Hedef kişi o birimin etkin üyesi olmalı.
  * Vardiyası dışında olan kişiye veya başka birinin üstündeki işe sessizce atama yapılmaz: açık onay istenir. */
 export async function assignTask(db: Db, actor: RequestActor, reference: string, email: string, now = new Date(), opts: AssignOptions = {}) {
-  const [task] = await db.select().from(operationalTasks).where(eq(operationalTasks.reference, reference)).limit(1);
+  const [task] = await db.select().from(operationalTasks).where(and(eq(operationalTasks.reference, reference), ownRecord(operationalTasks.institution, actor))).limit(1);
   if (!task || CLOSED.includes(task.status)) throw new SecurityError(404, "Açık görev bulunamadı.", "TASK_NOT_FOUND");
   if (!canManage(actor, task.unitCode)) throw new SecurityError(403, "İşi bu birimin sorumlusu veya operasyon yöneticisi atar.", "ASSIGN_NOT_ALLOWED");
   const [target] = await db.select({ email: unitMemberships.email, label: staffAccounts.displayLabel }).from(unitMemberships)
     .innerJoin(staffAccounts, eq(staffAccounts.email, unitMemberships.email))
-    .where(and(eq(unitMemberships.email, email), eq(unitMemberships.unitCode, task.unitCode), eq(unitMemberships.active, true), eq(staffAccounts.active, true))).limit(1);
+    .where(and(eq(unitMemberships.email, email), eq(unitMemberships.unitCode, task.unitCode), eq(unitMemberships.active, true), eq(staffAccounts.active, true), staffIn(staffAccounts.email, institutionOf(actor)))).limit(1);
   if (!target) throw new SecurityError(400, "Kişi bu birimin etkin üyesi değil.", "INVALID_ASSIGNEE");
   if (task.assignedUser === target.email) return { reference, assignedTo: target.label, unchanged: true };
   const shift = (await shiftAvailability(db, [target.email], task.unitCode, now)).get(target.email);

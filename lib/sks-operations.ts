@@ -4,7 +4,8 @@
 // Görünürlük: her birim kendi kayıtlarını; Kalite (KLT) hastane genelini; Enfeksiyon Kontrol (EKK) kontrolleri, atığı ve
 // olayları; Hasta Güvenliği (HGV) olayları; Atık ve Çevre (CEV) ile atık sorumluları bütün atık kayıtlarını görür.
 // Karar yazımları, okunan durumu ön koşul olarak taşır: iki çelişen karar aynı anda geçemez (409).
-import { desc, sql, eq, type SQL } from "drizzle-orm";
+import { institutionOf, MAIN_INSTITUTION, ownRecord } from "./institution";
+import { and, desc, sql, eq, type SQL } from "drizzle-orm";
 import type { getDb } from "../db";
 import {
   medicalWasteLogs,
@@ -150,11 +151,12 @@ function requireDecider(actor: RequestActor, kind: Kind, unitCode: string) {
 const at = (v: Date | number | null) => (v === null || v === undefined ? null : v instanceof Date ? v.getTime() : Number(v));
 
 function scope(actor: RequestActor, kind: Kind, columns: string[], ownerColumn?: string): SQL {
-  if (seesWholeHospital(actor, kind)) return sql`1=1`;
+  const own = ownRecord(sql`institution`, actor);
+  if (seesWholeHospital(actor, kind)) return own;
   const units = sql`(SELECT value FROM json_each(${JSON.stringify(actor.unitCodes)}))`;
   const parts = columns.map((c) => sql`${sql.identifier(c)} IN ${units}`);
   if (ownerColumn) parts.push(sql`${sql.identifier(ownerColumn)}=${actor.email}`);
-  return sql`(${sql.join(parts, sql` OR `)})`;
+  return sql`(${own} AND (${sql.join(parts, sql` OR `)}))`;
 }
 
 /** Liste, yetki süzgeci veritabanında uygulanarak sayfa sayfa okunur; yanıtta tam e-posta bulunmaz. */
@@ -226,8 +228,8 @@ async function commitDecision(db: Db, condition: SQL, statements: Statement[], a
   catch (error) { if (isStateConflict(error)) throw new SecurityError(409, message, code); throw error; }
 }
 async function notify(db: Db, actor: RequestActor, unitCode: string, title: string, detail: string, key: string, now: Date) {
-  let to = await unitRecipients(db, unitCode, ["unit_manager"]);
-  if (!to.length) to = await roleRecipients(db, "operations_manager");
+  let to = await unitRecipients(db, unitCode, ["unit_manager"], institutionOf(actor));
+  if (!to.length) to = await roleRecipients(db, "operations_manager", institutionOf(actor));
   return notificationStatements(db, to.filter((e) => e !== actor.email), { kind: "task", title, detail, path: "/sks-kalite", key }, now);
 }
 const unitInput = (value: unknown, label = "Birim kodu") => {
@@ -237,9 +239,9 @@ const unitInput = (value: unknown, label = "Birim kodu") => {
 };
 
 /** Başka bir kaydın uygunsuzluğundan kendiliğinden açılan kalite kaydı (aynı atomik yazıma eklenir). */
-export function linkedIncidentStatement(db: Db, input: { kind: keyof typeof LINKED_INCIDENT_KINDS & string; unitCode: string; ownerUnit: string; summary: string; sourceRef: string; reporter: string }, now: Date) {
+export function linkedIncidentStatement(db: Db, input: { kind: keyof typeof LINKED_INCIDENT_KINDS & string; unitCode: string; ownerUnit: string; summary: string; sourceRef: string; reporter: string; institution?: string }, now: Date) {
   const reference = makeRef("KLT");
-  return { reference, statement: db.insert(qualityIncidents).values({ reference, kind: input.kind, unitCode: input.unitCode, summary: input.summary.slice(0, 400), status: "acik", reporterEmail: input.reporter, ownerUnit: input.ownerUnit, sourceRef: input.sourceRef, createdAt: now, updatedAt: now }) };
+  return { reference, statement: db.insert(qualityIncidents).values({ institution: input.institution ?? MAIN_INSTITUTION, reference, kind: input.kind, unitCode: input.unitCode, summary: input.summary.slice(0, 400), status: "acik", reporterEmail: input.reporter, ownerUnit: input.ownerUnit, sourceRef: input.sourceRef, createdAt: now, updatedAt: now }) };
 }
 
 export async function createSksCheck(db: Db, actor: RequestActor, input: Record<string, unknown>) {
@@ -265,9 +267,9 @@ export async function createSksCheck(db: Db, actor: RequestActor, input: Record<
   const status = evaluated === "uygunsuz" ? "uygunsuz" : requested;
   const reference = makeRef("SKS"), now = new Date(), dueAt = computeCheckDueAt(period, now.getTime());
   const linked = status === "uygunsuz"
-    ? linkedIncidentStatement(db, { kind: "uygunsuzluk", unitCode, ownerUnit: unitCode, sourceRef: reference, reporter: "klinorbis-otomasyon", summary: `${cat.label}: ${title}. Hedef ${targetValue}, ölçülen ${measuredValue}.` }, now) : null;
+    ? linkedIncidentStatement(db, { institution: institutionOf(actor), kind: "uygunsuzluk", unitCode, ownerUnit: unitCode, sourceRef: reference, reporter: "klinorbis-otomasyon", summary: `${cat.label}: ${title}. Hedef ${targetValue}, ölçülen ${measuredValue}.` }, now) : null;
   await commitWithAudit(db, [
-    db.insert(sksPeriodicChecks).values({ reference, category, title, unitCode, period, targetValue, measuredValue, status, checkedBy: actor.email, dueAt, createdAt: now }),
+    db.insert(sksPeriodicChecks).values({ institution: institutionOf(actor), reference, category, title, unitCode, period, targetValue, measuredValue, status, checkedBy: actor.email, dueAt, createdAt: now }),
     ...(linked ? [linked.statement, ...await notify(db, actor, unitCode, "Hedef dışı ölçüm: kalite kaydı açıldı", `${title} · ${measuredValue}`, `sks:${reference}`, now)] : []),
   ], [
     { actor: actor.email, action: "sks.check.create", resource: reference, detail: `cat:${category}; unit:${unitCode}; status:${status}` },
@@ -279,7 +281,7 @@ export async function createSksCheck(db: Db, actor: RequestActor, input: Record<
 export async function verifySksCheck(db: Db, actor: RequestActor, input: Record<string, unknown>) {
   if (!APPROVER_ROLES.has(actor.role)) throw new SecurityError(403, "Doğrulama yetkisi yalnız yönetici veya yetkili klinik roldedir.", "APPROVAL_ROLE_REQUIRED");
   const reference = cleanText(input.reference, "Kontrol referansı", 4, 40);
-  const [check] = await db.select().from(sksPeriodicChecks).where(eq(sksPeriodicChecks.reference, reference)).limit(1);
+  const [check] = await db.select().from(sksPeriodicChecks).where(and(eq(sksPeriodicChecks.reference, reference), ownRecord(sksPeriodicChecks.institution, actor))).limit(1);
   if (!check) throw new SecurityError(404, "SKS kontrol kaydı bulunamadı.", "NOT_FOUND");
   requireDecider(actor, "checks", check.unitCode);
   if (check.verifiedBy) throw new SecurityError(409, "Bu kontrol daha önce doğrulanmış.", "ALREADY_VERIFIED");
@@ -320,14 +322,14 @@ export async function createWasteLog(db: Db, actor: RequestActor, input: Record<
   }
   const reference = makeRef("ATK");
   await commitWithAudit(db, [
-    db.insert(medicalWasteLogs).values({ reference, unitCode, bagTag, weightKg: weight.toFixed(2), storageTempC: temp.toFixed(1), storedAt, maxHours, status: "depoda", recordedBy: actor.email, storagePlace: place, capacityOk, tempCheckedAt: now, createdAt: now }),
+    db.insert(medicalWasteLogs).values({ institution: institutionOf(actor), reference, unitCode, bagTag, weightKg: weight.toFixed(2), storageTempC: temp.toFixed(1), storedAt, maxHours, status: "depoda", recordedBy: actor.email, storagePlace: place, capacityOk, tempCheckedAt: now, createdAt: now }),
   ], [{ actor: actor.email, action: "sks.waste.create", resource: reference, detail: `unit:${unitCode}; place:${place}; maxHours:${maxHours}; temp:${temp.toFixed(1)}` }]);
   return { reference, maxHours, timer: calculateWasteTimer(storedAt.getTime(), maxHours, now.getTime()) };
 }
 
 async function openWaste(db: Db, actor: RequestActor, value: unknown) {
   const reference = cleanText(value, "Atık referansı", 4, 40);
-  const [row] = await db.select().from(medicalWasteLogs).where(eq(medicalWasteLogs.reference, reference)).limit(1);
+  const [row] = await db.select().from(medicalWasteLogs).where(and(eq(medicalWasteLogs.reference, reference), ownRecord(medicalWasteLogs.institution, actor))).limit(1);
   if (!row) throw new SecurityError(404, "Tıbbi atık kaydı bulunamadı.", "NOT_FOUND");
   requireDecider(actor, "waste", row.unitCode);
   if (row.status === "teslim_edildi") throw new SecurityError(409, "Bu atık kaydı zaten teslim edilmiş.", "ALREADY_HANDED_OVER");
@@ -364,7 +366,7 @@ export async function createQualityDocument(db: Db, actor: RequestActor, input: 
   const status = input.submitForApproval === true ? "onay_bekliyor" : "taslak", now = new Date();
   try {
     await commitWithAudit(db, [
-      db.insert(qualityDocuments).values({ docCode, title, unitCode, version, status, authorEmail: actor.email, createdAt: now, updatedAt: now }),
+      db.insert(qualityDocuments).values({ institution: institutionOf(actor), docCode, title, unitCode, version, status, authorEmail: actor.email, createdAt: now, updatedAt: now }),
       ...(status === "onay_bekliyor" ? await notify(db, actor, unitCode, "Kalite dokümanı onay bekliyor", `${docCode} · ${title}`, `doc:${docCode}:${now.getTime()}`, now) : []),
     ], [{ actor: actor.email, action: "sks.doc.create", resource: docCode, detail: `unit:${unitCode}; ver:${version}; status:${status}` }]);
   } catch (error) {
@@ -376,7 +378,7 @@ export async function createQualityDocument(db: Db, actor: RequestActor, input: 
 
 export async function decideQualityDocument(db: Db, actor: RequestActor, input: Record<string, unknown>) {
   const docCode = cleanText(input.docCode, "Doküman kodu", 3, 40).toUpperCase();
-  const [doc] = await db.select().from(qualityDocuments).where(eq(qualityDocuments.docCode, docCode)).limit(1);
+  const [doc] = await db.select().from(qualityDocuments).where(and(eq(qualityDocuments.docCode, docCode), ownRecord(qualityDocuments.institution, actor))).limit(1);
   if (!doc) throw new SecurityError(404, "Kalite dokümanı bulunamadı.", "NOT_FOUND");
   const now = new Date();
   const unchanged = sql`SELECT 1 FROM quality_documents WHERE doc_code=${docCode} AND status=${doc.status}`;
@@ -416,7 +418,7 @@ export async function createQualityIncident(db: Db, actor: RequestActor, input: 
   const summary = redactForDisplay(cleanText(input.summary, "Özet", 5, 400));
   const reference = makeRef("KLT"), now = new Date();
   await commitWithAudit(db, [
-    db.insert(qualityIncidents).values({ reference, kind, unitCode, summary, status: "acik", reporterEmail: actor.email, ownerUnit, createdAt: now, updatedAt: now }),
+    db.insert(qualityIncidents).values({ institution: institutionOf(actor), reference, kind, unitCode, summary, status: "acik", reporterEmail: actor.email, ownerUnit, createdAt: now, updatedAt: now }),
     ...await notify(db, actor, ownerUnit, `Yeni kayıt: ${known.label}`, `${unitLabelOf(unitCode)} · ${summary}`, `inc:${reference}`, now),
   ], [{ actor: actor.email, action: "sks.incident.create", resource: reference, detail: `kind:${kind}; from:${unitCode}; owner:${ownerUnit}` }]);
   return { reference, status: "acik" };
@@ -426,7 +428,7 @@ export async function createQualityIncident(db: Db, actor: RequestActor, input: 
  *  Kapatma ve ret birim yöneticisindedir; kaydı bildiren kişi kendi kaydını kapatamaz; kapanan kayıt yeniden açılmaz. */
 export async function updateQualityIncident(db: Db, actor: RequestActor, input: Record<string, unknown>) {
   const reference = cleanText(input.reference, "Kayıt referansı", 4, 40);
-  const [inc] = await db.select().from(qualityIncidents).where(eq(qualityIncidents.reference, reference)).limit(1);
+  const [inc] = await db.select().from(qualityIncidents).where(and(eq(qualityIncidents.reference, reference), ownRecord(qualityIncidents.institution, actor))).limit(1);
   if (!inc) throw new SecurityError(404, "Kalite kaydı bulunamadı.", "NOT_FOUND");
   requireUnitAccess(actor, inc.ownerUnit);
   if (!MANAGER_ROLES.has(actor.role)) throw new SecurityError(403, "Kalite kaydı kararı birim sorumlusu veya operasyon yöneticisindedir.", "MANAGER_REQUIRED");

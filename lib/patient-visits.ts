@@ -8,6 +8,7 @@
 //  - Branşı hasta/randevu belirler, önceliği ve kararları hekim girer; sistem klinik sınıflama veya öncelik üretmez.
 //  - Hedef süre ve sorumlu birim kurum ayarıdır (flow_settings). Ayar yoksa süre üretilmez.
 //  - Her yazım ziyaretin okunan sürümünü ön koşul taşır; adım, bildirim, yatak olayı ve denetim kaydı tek işlemdedir.
+import { MAIN_INSTITUTION } from "./institution";
 import { and, desc, eq, sql } from "drizzle-orm";
 import type { getDb } from "../db";
 import { appointments, flowSettings, patientVisits, processChains } from "../db/schema";
@@ -21,6 +22,7 @@ import { notificationStatements } from "./notifications";
 import { maskEmail, redactForDisplay } from "./privacy";
 import { cleanText, SecurityError, type RequestActor } from "./security";
 import { groupOf, unitExists } from "./unit-directory";
+import { COORD_SETTINGS } from "./coord-settings";
 import { DELIVERY_STEPS, DISCHARGE_STEPS, PROVISION_ERRORS, STEP_LABELS, TEST_KINDS, type StepKind } from "./visit-steps";
 
 type Db = ReturnType<typeof getDb>;
@@ -29,7 +31,7 @@ type Chain = typeof processChains.$inferSelect;
 type Hop = Awaited<ReturnType<typeof getChainWithHops>>["hops"][number];
 type Statement = Parameters<typeof commitAllWithAudit>[1][number];
 
-export const FLOW_TENANT = "SIM-KURUM-A";
+export const FLOW_TENANT = MAIN_INSTITUTION;
 const OPEN = ["acik", "islemde", "onay_bekliyor"];
 const DEFAULT_UNIT: Partial<Record<StepKind, string>> = {
   provizyon: "PRV", "tetkik-gotur": "ULS", "tetkik-getir": "ULS", "yatis-tasima": "ULS",
@@ -157,9 +159,10 @@ export async function openVisit(db: Db, actor: RequestActor, input: Record<strin
   if (entry === "randevu") {
     appointmentRef = String(input.appointmentRef ?? "").trim().toUpperCase();
     if (!/^[A-Z0-9-]{3,40}$/.test(appointmentRef)) fail(422, "Randevu numarasını girin.", "APPOINTMENT_REQUIRED");
-    const [appt] = await db.select({ unit: appointments.unitCode, status: appointments.status }).from(appointments).where(eq(appointments.reference, appointmentRef)).limit(1);
+    const [appt] = await db.select({ unit: appointments.unitCode, status: appointments.status, patient: appointments.patientAlias }).from(appointments).where(eq(appointments.reference, appointmentRef)).limit(1);
     if (appt) {
       if (["cancelled", "completed", "no_show"].includes(appt.status)) fail(409, "Bu randevu iptal edilmiş veya tamamlanmış.", "APPOINTMENT_CLOSED");
+      if (appt.patient.trim().toUpperCase() !== patientCode) fail(409, "Bu randevu başka bir hasta koduna ait.", "APPOINTMENT_PATIENT_MISMATCH");
       branch = appt.unit; // Kayıtlı randevuda branş randevudan gelir.
     }
   }
@@ -172,10 +175,12 @@ export async function openVisit(db: Db, actor: RequestActor, input: Record<strin
   return atomically(async () => {
     const [existing] = await db.select({ reference: patientVisits.reference }).from(patientVisits).where(and(eq(patientVisits.patientCode, patientCode), eq(patientVisits.status, "acik"))).limit(1);
     if (existing) fail(409, `Bu hasta kodunun açık bir ziyareti var (${existing.reference}).`, "VISIT_ALREADY_OPEN");
+    if (appointmentRef) { const [used] = await db.select({ reference: patientVisits.reference }).from(patientVisits).where(sql`appointment_ref=${appointmentRef} AND status<>'iptal'`).limit(1); if (used) fail(409, `Bu randevuyla zaten ziyaret açılmış (${used.reference}).`, "APPOINTMENT_USED"); }
     const now = new Date(), day = localDay(now), settings = await settingsMap(db);
     const visit: Visit = { reference: makeRef(now), patientCode, entry, appointmentRef, branchUnit: branch, careUnit: branch, bedId: null, queueDay: day, queueNo: await nextQueueNo(db, branch, day), provision, status: "acik",
       dischargeDecidedAt: null, dischargeDecidedBy: null, outcome: null, openedBy: actor.email, openedAt: now, closedAt: null, updatedAt: now, version: 1 };
     const w = work();
+    if (appointmentRef) w.statements.push(...requireRow(db, sql`SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM patient_visits WHERE appointment_ref=${appointmentRef} AND status<>'iptal')`));
     w.statements.push(db.insert(patientVisits).values(visit));
     w.audits.push({ actor: actor.email, action: "visit.open", resource: visit.reference, detail: `entry:${entry}; branch:${branch}; provision:${provision}` });
     await open(db, actor, w, settings, visit, "poliklinik", branch, now, { from: fromUnit, location: `Sıra ${visit.queueNo}`, reason: entry === "randevu" ? "Randevusuna göre yönlendirildi." : "Hastanın seçtiği branşa yönlendirildi." });
@@ -220,9 +225,15 @@ export async function acceptStep(db: Db, actor: RequestActor, chainReference: st
     const { visit, steps, step, kind } = await loadStep(db, actor, chainReference);
     if (step.chain.currentOwner || step.chain.status !== "acik") fail(409, step.chain.currentOwner === actor.email ? "Bu adımı zaten üstlendiniz." : `Bu adımı ${maskEmail(step.chain.currentOwner ?? "")} üstlendi.`, "ALREADY_ACCEPTED");
     if (kind === "cikis") fail(409, "Çıkış adımı tek işlemle doğrulanır.", "EXIT_DIRECT");
+    // Hazır yatak yokken yatış kabulü bilinçli bir karardır: uyarı görülmeden ve gerekçe yazılmadan kabul edilmez.
+    let noBed = "";
+    if (kind === "yatis" && !(await readyBedsOf(FLOW_TENANT, step.chain.currentUnitCode)).length) {
+      if (input.noBedConfirmed !== true) fail(409, "Biriminizde şu an hazır yatak yok. Hastayı yine de kabul edecekseniz onaylayın ve gerekçe yazın.", "NO_READY_BED");
+      noBed = redactForDisplay(cleanText(input.reason, "Gerekçe", 5, 300));
+    }
     const now = new Date(), w = work();
     w.statements.push(...visitWrite(db, visit, now));
-    change(db, actor, w, step, now, { currentOwner: actor.email, status: "islemde" }, { action: "kabul_edildi", reason: kind === "poliklinik" ? "Hasta muayeneye alındı." : "Birim işi kabul etti.", receivedBy: actor.email }, "chain.accept");
+    change(db, actor, w, step, now, { currentOwner: actor.email, status: "islemde" }, { action: "kabul_edildi", reason: noBed ? `Hazır yatak yokken kabul edildi: ${noBed}` : kind === "poliklinik" ? "Hasta muayeneye alındı." : "Birim işi kabul etti.", receivedBy: actor.email }, "chain.accept");
     w.statements.push(...await notice(db, actor, [], [step.chain.intakeActor], visit, `${STEP_LABELS[kind]} kabul edildi`, `${visit.patientCode} · ${unitLabelOf(step.chain.currentUnitCode)}`, `flow:${chainReference}:${step.hops.length}`, now));
     if (kind === "yatis" && input.transport !== false) {
       const settings = await settingsMap(db);
@@ -484,7 +495,7 @@ export async function saveFlowSetting(db: Db, actor: RequestActor, input: Record
   await flowWriteScope(db, actor);
   if (!admin(actor)) fail(403, "Kurum ayarını operasyon yöneticisi değiştirir.", "MANAGER_REQUIRED");
   const kind = String(input.stepKind ?? "");
-  if (!Object.hasOwn(STEP_LABELS, kind) && kind !== "stok-miat") fail(422, "Ayar bulunamadı.", "INVALID_STEP");
+  if (!Object.hasOwn(STEP_LABELS, kind) && kind !== "stok-miat" && !COORD_SETTINGS.some((c) => c.key === kind)) fail(422, "Ayar bulunamadı.", "INVALID_STEP");
   const minutes = input.targetMinutes === null || input.targetMinutes === "" || input.targetMinutes === undefined ? null : Number(input.targetMinutes);
   if (minutes !== null && (!Number.isInteger(minutes) || minutes < 1 || minutes > 100_000)) fail(422, "Hedef 1 ile 100000 arasında tam sayı olmalı.", "INVALID_MINUTES");
   const unit = input.unitCode ? String(input.unitCode).toUpperCase() : null;
@@ -593,7 +604,8 @@ export async function visitBoard(db: Db, actor: RequestActor, options: { referen
     actor: { role: actor.role, unitCodes: actor.unitCodes, canOpen: canIntake(actor) && !OVERSIGHT.includes(actor.role), canSettings: admin(actor) }, serverNow: now,
     visits: visits.map((v) => visitSummary(actor, v, byVisit.get(v.reference) ?? [], now)), steps, detail, branches: clinicalUnits(), testUnits: testUnits(),
     settings: admin(actor) ? [...Object.keys(STEP_LABELS).map((k) => ({ stepKind: k, label: STEP_LABELS[k as StepKind], unitCode: settings.get(k)?.unitCode ?? null, defaultUnit: DEFAULT_UNIT[k as StepKind] ?? null, targetMinutes: settings.get(k)?.targetMinutes ?? null })),
-      { stepKind: "stok-miat", label: "Depo · miat uyarısı (kaç gün önce)", unitCode: null, defaultUnit: null, targetMinutes: settings.get("stok-miat")?.targetMinutes ?? null }] : [],
+      { stepKind: "stok-miat", label: "Depo · miat uyarısı (kaç gün önce)", unitCode: null, defaultUnit: null, targetMinutes: settings.get("stok-miat")?.targetMinutes ?? null },
+      ...COORD_SETTINGS.map((c) => ({ stepKind: c.key, label: c.label, unitCode: null, defaultUnit: null, targetMinutes: settings.get(c.key)?.targetMinutes ?? null, defaultMinutes: c.defaultMinutes }))] : [],
     units: admin(actor) ? HOSPITAL_UNITS.map((u) => ({ code: u.code, name: u.name })) : [],
   };
 }

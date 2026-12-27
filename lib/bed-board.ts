@@ -21,6 +21,13 @@ export function boardState(b: BoardBed): (typeof BOARD_STATES)[number] {
   return BY_KEY.kirli;
 }
 
+export type BedGroup = BoardStateKey | "ayrilmis";
+/** Sayım grubu: her yatak tek gruba girer. Bütün sayaçlar, süzgeçler ve raporlar bu kuralı kullanır. */
+export function bedGroup(b: BoardBed, held: boolean): BedGroup {
+  const key = boardState(b).key;
+  return key !== "hazir" ? key : held ? "ayrilmis" : b.ready === false ? "engelli" : "hazir";
+}
+
 /** "Bu durumda X dk" / "X sa Y dk". Zaman bilinmiyorsa null. */
 export function minutesInState(stateSince: number | null | undefined, now: number): number | null {
   if (!stateSince || !Number.isFinite(stateSince) || stateSince > now + 60_000) return null;

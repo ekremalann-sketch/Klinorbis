@@ -16,11 +16,11 @@ export const OPERATIONAL_AUTOMATION_CHAINS: readonly OperationalAutomationChain[
   {
     id: "yatak-donus", code: "OTO-01", title: "Yatak dönüşü", trigger: "Hasta yataktan ayrıldı", triggerPath: "/yatak",
     steps: [
-      { label: "Temizlik işi kendiliğinden açılır", unitCode: "CTM", targetLabel: `kabul ${clean.acceptMin} dk · bitirme ${clean.doneMin} dk`, targetPath: "/temizlik", automatic: true },
-      { label: "Temizliği yapmayan yetkili kontrol eder", unitCode: "CTM", targetLabel: `kontrol ${clean.checkMin} dk`, targetPath: "/temizlik", automatic: false },
+      { label: "Temizlik işi kendiliğinden açılır", unitCode: "CTM", targetLabel: `kabul ${clean.acceptMin} dk · bitirme ${clean.doneMin} dk (varsayılan)`, targetPath: "/temizlik", automatic: true },
+      { label: "Temizliği yapmayan yetkili kontrol eder", unitCode: "CTM", targetLabel: `kontrol ${clean.checkMin} dk (varsayılan)`, targetPath: "/temizlik", automatic: false },
       { label: "Yatak, HBYS ve engel denetiminden sonra hazır görünür", unitCode: "YTK", targetLabel: "kontrol sonrası", targetPath: "/yatak", automatic: true },
     ],
-    nextAutoLinkLabel: "Yatak panosu", nextAutoLinkPath: "/yatak", escalationTarget: "Birim sorumlusu, sonra operasyon yöneticisi", totalSlaLabel: `hedef ${clean.acceptMin + clean.doneMin + clean.checkMin} dk`, clinicalDecision: false,
+    nextAutoLinkLabel: "Yatak panosu", nextAutoLinkPath: "/yatak", escalationTarget: "Birim sorumlusu, sonra operasyon yöneticisi", totalSlaLabel: `varsayılan ${clean.acceptMin + clean.doneMin + clean.checkMin} dk; kurum ayarı`, clinicalDecision: false,
   },
   {
     id: "cihaz-ariza", code: "OTO-02", title: "Cihaz arızası", trigger: "Cihaz arızası bildirildi", triggerPath: "/varliklar",

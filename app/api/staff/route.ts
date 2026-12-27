@@ -1,3 +1,4 @@
+import { institutionOf, institutionsOfStaff, staffIn } from "../../../lib/institution";
 import { asc, eq, sql } from "drizzle-orm";
 import { getDb } from "../../../db";
 import { staffAccounts, unitMemberships } from "../../../db/schema";
@@ -22,10 +23,10 @@ function requireManager(actor: RequestActor) {
   if (actor.role !== "operations_manager") throw new SecurityError(403, "Personel ve yetkiyi yalnız operasyon yöneticisi yönetir.", "STAFF_ADMIN_REQUIRED");
 }
 
-async function listStaff() {
+async function listStaff(actor: RequestActor) {
   const db = getDb();
   const [accounts, memberships] = await Promise.all([
-    db.select().from(staffAccounts).orderBy(asc(staffAccounts.displayLabel)),
+    db.select().from(staffAccounts).where(staffIn(staffAccounts.email, institutionOf(actor))).orderBy(asc(staffAccounts.displayLabel)),
     db.select().from(unitMemberships).where(eq(unitMemberships.active, true)),
   ]);
   return accounts.map((account) => ({
@@ -43,7 +44,7 @@ export async function GET(request: Request) {
     const actor = await requireActor(request);
     await enforceRateLimit(request, actor, "staff.read", 120, 60);
     // Rol haritası herkese açıktır (kendi işini görmek için); personel listesi yalnız yöneticiye.
-    const staff = actor.role === "operations_manager" ? await listStaff() : [];
+    const staff = actor.role === "operations_manager" ? await listStaff(actor) : [];
     return Response.json({
       me: { email: actor.email, role: actor.role, unitCodes: actor.unitCodes },
       roles: ROLE_MAP,
@@ -66,6 +67,7 @@ export async function POST(request: Request) {
     const db = getDb();
     const email = normalizeEmail(payload.email);
     const self = email === actor.email;
+    if (!(await institutionsOfStaff(db, email)).includes(institutionOf(actor))) throw new SecurityError(403, "Bu hesap başka kurumun personelidir.", "INSTITUTION_DENIED");
 
     if (payload.action === "save") {
       const role = parseRole(payload.systemRole);
@@ -86,7 +88,7 @@ export async function POST(request: Request) {
         resource: `staff:${email}`,
         detail: `${before ? `${before.systemRole} → ` : ""}${role}; birimler: ${memberships.map((m) => m.unitCode).join(",") || "tüm ağ"}`,
       }]);
-      return Response.json({ ok: true, staff: await listStaff() }, { status: before ? 200 : 201, headers: noStore });
+      return Response.json({ ok: true, staff: await listStaff(actor) }, { status: before ? 200 : 201, headers: noStore });
     }
 
     if (payload.action === "deactivate") {
@@ -101,7 +103,7 @@ export async function POST(request: Request) {
         if (isStateConflict(error)) return Response.json({ error: "Etkin personel bulunamadı.", code: "NOT_FOUND" }, { status: 404, headers: noStore });
         throw error;
       }
-      return Response.json({ ok: true, staff: await listStaff() }, { headers: noStore });
+      return Response.json({ ok: true, staff: await listStaff(actor) }, { headers: noStore });
     }
 
     return Response.json({ error: "Bilinmeyen işlem.", code: "INVALID_ACTION" }, { status: 400, headers: noStore });

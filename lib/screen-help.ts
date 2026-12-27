@@ -112,7 +112,7 @@ export const SCREEN_HELP: Record<string, ScreenHelp> = {
     tip: "Hasta alanına yalnız kısa kod yazın (ör. P-1042); ad-soyad kabul edilmez. Notlarda telefon ve TCKN otomatik maskelenir.",
   },
   simulation: {
-    purpose: "Pilot öncesi deneme: kurgusal bir hastanede aynı olayları önce telefon ve kâğıtla, sonra Klinorbis ile oynatır; harcanan personel zamanını ve TL karşılığını karşılaştırır.",
+    purpose: "Kurgusal bir hastanede aynı olayları önce telefon ve kâğıtla, sonra Klinorbis ile oynatır; harcanan personel zamanını ve TL karşılığını karşılaştırır.",
     who: "Operasyon yöneticisi",
     steps: [
       "Yatak sayısını, gün sayısını ve personel saatlik maliyetini kendi hastanenize göre girin.",
@@ -165,7 +165,7 @@ export const SCREEN_HELP: Record<string, ScreenHelp> = {
     steps: [
       "Her bağlantının son başarılı mesajını ve hata sayısını kontrol edin.",
       "İmzasız veya zaman aşımına uğramış istekler Siber Güvenlik ekranına düşer.",
-      "n8n akış paketini indirip kurumun zamanlayıcısına yükleyebilirsiniz.",
+      "Entegrasyon akış dosyasını indirip kurumun zamanlayıcısına yükleyebilirsiniz.",
     ],
   },
   units: {

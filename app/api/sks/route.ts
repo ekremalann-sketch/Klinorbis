@@ -26,7 +26,7 @@ import {
 
 export async function GET(request: Request) {
   try {
-    const actor = await requireActor(request);
+    const actor = await requireActor(request, "kurum");
     const db = getDb();
     const page = Number(new URL(request.url).searchParams.get("page") ?? 1);
     const data = await getSksSnapshot(db, actor, Date.now(), Number.isSafeInteger(page) && page > 0 && page < 10_000 ? page : 1);
@@ -54,7 +54,7 @@ export async function POST(request: Request) {
   try {
     assertJsonRequest(request);
     assertBrowserMutation(request);
-    const actor = await requireActor(request);
+    const actor = await requireActor(request, "kurum");
     requireOperationalWriter(actor);
     await enforceRateLimit(request, actor, "sks.mutate", 60, 60);
 
