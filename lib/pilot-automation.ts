@@ -369,6 +369,7 @@ async function applyStep(
   scenario: PilotScenario,
   state: { index: number; runReference: string; callReference: string; ticketReference: string; stepAt: Date },
 ) {
+  if (!demoEnabled()) return;
   const eventId = `${state.runReference}:step:${state.index}`;
   const claimed = await db.insert(integrationEvents).values({
     eventId,
@@ -394,6 +395,7 @@ async function executeStep(
   scenario: PilotScenario,
   state: { index: number; runReference: string; callReference: string; ticketReference: string; stepAt: Date },
 ) {
+  if (!demoEnabled()) return;
   const unit = findUnit(scenario.unitCode);
   const callTaskReference = `TSK-${state.callReference}`;
   const ticketTaskReference = `TSK-${state.ticketReference}`;

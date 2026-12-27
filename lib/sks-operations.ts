@@ -8,7 +8,7 @@ import {
   qualityIncidents,
   sksPeriodicChecks,
 } from "../db/schema";
-import { appendAudit } from "./audit";
+import { commitWithAudit } from "./audit";
 import { unitLabelOf } from "./guided-intake";
 import { maskEmail, redactForDisplay } from "./privacy";
 import {
@@ -71,6 +71,40 @@ export function calculateWasteTimer(storedAtMs: number, maxHours: number, nowMs 
 
 export function determineWasteMaxHours(storageTempC: number): 48 | 168 {
   return storageTempC <= 4 ? 168 : 48;
+}
+
+/** Hedef değer sayısal aralık içeriyorsa (örn. "4.0-5.0 bar" veya "4,0-5,0") ölçülen sayısal değeri aralıkla karşılaştırır. */
+export function evaluateMeasuredAgainstTarget(targetValue: string, measuredValue: string): "uygun" | "uygunsuz" | null {
+  const norm = (s: string) => s.replace(/,/g, ".");
+  const rangeMatch = norm(targetValue).match(/(-?\d+(?:\.\d+)?)\s*(?:-|–|—|\.\.)\s*(-?\d+(?:\.\d+)?)/);
+  if (!rangeMatch) return null;
+  const minVal = Number(rangeMatch[1]);
+  const maxVal = Number(rangeMatch[2]);
+  if (!Number.isFinite(minVal) || !Number.isFinite(maxVal)) return null;
+  const low = Math.min(minVal, maxVal);
+  const high = Math.max(minVal, maxVal);
+
+  const measuredMatch = norm(measuredValue).match(/-?\d+(?:\.\d+)?/);
+  if (!measuredMatch) return null;
+  const measured = Number(measuredMatch[0]);
+  if (!Number.isFinite(measured)) return null;
+
+  return measured >= low && measured <= high ? "uygun" : "uygunsuz";
+}
+
+/** Periyot metnine göre sonraki kontrol tarihini hesaplar (Günlük = 24 saat, Haftalık = 7 gün, Aylık = 30 gün, 3 Aylık = 90 gün). */
+export function computeCheckDueAt(period: string, nowMs = Date.now()): Date {
+  const folded = period
+    .toLocaleLowerCase("tr-TR")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/ı/g, "i")
+    .trim();
+  const DAY_MS = 24 * 3_600_000;
+  if (folded.includes("gunluk") || folded === "daily") return new Date(nowMs + 1 * DAY_MS);
+  if (folded.includes("3 aylik") || folded.includes("uc aylik") || folded.includes("quarterly")) return new Date(nowMs + 90 * DAY_MS);
+  if (folded.includes("aylik") || folded === "monthly") return new Date(nowMs + 30 * DAY_MS);
+  return new Date(nowMs + 7 * DAY_MS);
 }
 
 export async function getSksSnapshot(db: Db, actor: RequestActor, nowMs = Date.now()) {
@@ -161,35 +195,43 @@ export async function createSksCheck(
   const period = cleanText(input.period, "Periyot", 2, 40);
   const targetValue = cleanText(input.targetValue, "Hedef değer", 1, 80);
   const measuredValue = cleanText(input.measuredValue, "Ölçülen değer", 1, 80);
-  const status = input.status === "uygun" || input.status === "uygunsuz" ? input.status : null;
-  if (!status) throw new SecurityError(400, "Durum uygun veya uygunsuz olmalıdır.", "INVALID_STATUS");
+  const requestedStatus = input.status === "uygun" || input.status === "uygunsuz" ? input.status : null;
+  if (!requestedStatus) throw new SecurityError(400, "Durum uygun veya uygunsuz olmalıdır.", "INVALID_STATUS");
+  const rangeEval = evaluateMeasuredAgainstTarget(targetValue, measuredValue);
+  const status = rangeEval === "uygunsuz" ? "uygunsuz" : requestedStatus;
 
   const reference = makeRef("SKS");
   const now = new Date();
-  const dueAt = new Date(now.getTime() + 7 * 24 * 3_600_000);
+  const dueAt = computeCheckDueAt(period, now.getTime());
 
-  await db.insert(sksPeriodicChecks).values({
-    reference,
-    category,
-    title,
-    unitCode,
-    period,
-    targetValue,
-    measuredValue,
-    status,
-    checkedBy: actor.email,
-    dueAt,
-    createdAt: now,
-  });
+  await commitWithAudit(
+    db,
+    [
+      db.insert(sksPeriodicChecks).values({
+        reference,
+        category,
+        title,
+        unitCode,
+        period,
+        targetValue,
+        measuredValue,
+        status,
+        checkedBy: actor.email,
+        dueAt,
+        createdAt: now,
+      }),
+    ],
+    [
+      {
+        actor: actor.email,
+        action: "sks.check.create",
+        resource: reference,
+        detail: `cat:${category}; unit:${unitCode}; status:${status}`,
+      },
+    ],
+  );
 
-  await appendAudit(db, {
-    actor: actor.email,
-    action: "sks.check.create",
-    resource: reference,
-    detail: `cat:${category}; unit:${unitCode}; status:${status}`,
-  });
-
-  return { reference, status };
+  return { reference, status, dueAt: dueAt.getTime() };
 }
 
 export async function verifySksCheck(
@@ -219,22 +261,28 @@ export async function verifySksCheck(
         : "Bağımsız SKS doğrulaması onaylandı.";
 
   const now = new Date();
-  await db
-    .update(sksPeriodicChecks)
-    .set({
-      verifiedBy: actor.email,
-      verifiedAt: now,
-      status: decision === "reject" ? "uygunsuz" : check.status,
-      decisionReason: reason,
-    })
-    .where(eq(sksPeriodicChecks.reference, reference));
-
-  await appendAudit(db, {
-    actor: actor.email,
-    action: `sks.check.${decision}`,
-    resource: reference,
-    detail: `unit:${check.unitCode}; decision:${decision}`,
-  });
+  await commitWithAudit(
+    db,
+    [
+      db
+        .update(sksPeriodicChecks)
+        .set({
+          verifiedBy: actor.email,
+          verifiedAt: now,
+          status: decision === "reject" ? "uygunsuz" : check.status,
+          decisionReason: reason,
+        })
+        .where(eq(sksPeriodicChecks.reference, reference)),
+    ],
+    [
+      {
+        actor: actor.email,
+        action: `sks.check.${decision}`,
+        resource: reference,
+        detail: `unit:${check.unitCode}; decision:${decision}`,
+      },
+    ],
+  );
 
   return { reference, decision };
 }
@@ -266,25 +314,31 @@ export async function createWasteLog(
       : now;
   const reference = makeRef("ATK");
 
-  await db.insert(medicalWasteLogs).values({
-    reference,
-    unitCode,
-    bagTag,
-    weightKg: weightNum.toFixed(2),
-    storageTempC: tempNum.toFixed(1),
-    storedAt,
-    maxHours,
-    status: "depoda",
-    recordedBy: actor.email,
-    createdAt: now,
-  });
-
-  await appendAudit(db, {
-    actor: actor.email,
-    action: "sks.waste.create",
-    resource: reference,
-    detail: `unit:${unitCode}; maxHours:${maxHours}; temp:${tempNum.toFixed(1)}`,
-  });
+  await commitWithAudit(
+    db,
+    [
+      db.insert(medicalWasteLogs).values({
+        reference,
+        unitCode,
+        bagTag,
+        weightKg: weightNum.toFixed(2),
+        storageTempC: tempNum.toFixed(1),
+        storedAt,
+        maxHours,
+        status: "depoda",
+        recordedBy: actor.email,
+        createdAt: now,
+      }),
+    ],
+    [
+      {
+        actor: actor.email,
+        action: "sks.waste.create",
+        resource: reference,
+        detail: `unit:${unitCode}; maxHours:${maxHours}; temp:${tempNum.toFixed(1)}`,
+      },
+    ],
+  );
 
   return { reference, maxHours, timer: calculateWasteTimer(storedAt.getTime(), maxHours, now.getTime()) };
 }
@@ -302,22 +356,28 @@ export async function handoverWasteLog(
   if (row.status === "teslim_edildi") throw new SecurityError(409, "Bu atık kaydı zaten teslim edilmiş.", "ALREADY_HANDED_OVER");
 
   const now = new Date();
-  await db
-    .update(medicalWasteLogs)
-    .set({
-      carrierManifest: manifest,
-      status: "teslim_edildi",
-      handedOverBy: actor.email,
-      handedOverAt: now,
-    })
-    .where(eq(medicalWasteLogs.reference, reference));
-
-  await appendAudit(db, {
-    actor: actor.email,
-    action: "sks.waste.handover",
-    resource: reference,
-    detail: `unit:${row.unitCode}; manifest:${manifest}`,
-  });
+  await commitWithAudit(
+    db,
+    [
+      db
+        .update(medicalWasteLogs)
+        .set({
+          carrierManifest: manifest,
+          status: "teslim_edildi",
+          handedOverBy: actor.email,
+          handedOverAt: now,
+        })
+        .where(eq(medicalWasteLogs.reference, reference)),
+    ],
+    [
+      {
+        actor: actor.email,
+        action: "sks.waste.handover",
+        resource: reference,
+        detail: `unit:${row.unitCode}; manifest:${manifest}`,
+      },
+    ],
+  );
 
   return { reference, status: "teslim_edildi" };
 }
@@ -337,29 +397,35 @@ export async function createQualityDocument(
   const now = new Date();
 
   try {
-    await db.insert(qualityDocuments).values({
-      docCode,
-      title,
-      unitCode,
-      version,
-      status,
-      authorEmail: actor.email,
-      createdAt: now,
-      updatedAt: now,
-    });
+    await commitWithAudit(
+      db,
+      [
+        db.insert(qualityDocuments).values({
+          docCode,
+          title,
+          unitCode,
+          version,
+          status,
+          authorEmail: actor.email,
+          createdAt: now,
+          updatedAt: now,
+        }),
+      ],
+      [
+        {
+          actor: actor.email,
+          action: "sks.doc.create",
+          resource: docCode,
+          detail: `unit:${unitCode}; ver:${version}; status:${status}`,
+        },
+      ],
+    );
   } catch (err) {
-    if (/UNIQUE|constraint/i.test(String(err))) {
+    if (/UNIQUE|constraint/i.test(`${String(err)} ${String((err as { cause?: unknown })?.cause ?? "")}`)) {
       throw new SecurityError(409, "Bu doküman kodu zaten kayıtlı.", "DUPLICATE_DOC_CODE");
     }
     throw err;
   }
-
-  await appendAudit(db, {
-    actor: actor.email,
-    action: "sks.doc.create",
-    resource: docCode,
-    detail: `unit:${unitCode}; ver:${version}; status:${status}`,
-  });
 
   return { docCode, status };
 }
@@ -378,16 +444,23 @@ export async function decideQualityDocument(
     if (doc.status !== "taslak" && doc.status !== "reddedildi") {
       throw new SecurityError(409, "Yalnız taslak veya reddedilen doküman onaya gönderilebilir.", "INVALID_STATE");
     }
-    await db
-      .update(qualityDocuments)
-      .set({ status: "onay_bekliyor", updatedAt: new Date() })
-      .where(eq(qualityDocuments.docCode, docCode));
-    await appendAudit(db, {
-      actor: actor.email,
-      action: "sks.doc.submit",
-      resource: docCode,
-      detail: `unit:${doc.unitCode}`,
-    });
+    await commitWithAudit(
+      db,
+      [
+        db
+          .update(qualityDocuments)
+          .set({ status: "onay_bekliyor", updatedAt: new Date() })
+          .where(eq(qualityDocuments.docCode, docCode)),
+      ],
+      [
+        {
+          actor: actor.email,
+          action: "sks.doc.submit",
+          resource: docCode,
+          detail: `unit:${doc.unitCode}`,
+        },
+      ],
+    );
     return { docCode, status: "onay_bekliyor" };
   }
 
@@ -411,22 +484,28 @@ export async function decideQualityDocument(
         : "Bağımsız kalite onayı ile yayına alındı.";
 
   const nextStatus = decision === "approve" ? "yayinda" : "reddedildi";
-  await db
-    .update(qualityDocuments)
-    .set({
-      status: nextStatus,
-      approvedBy: actor.email,
-      decisionReason: reason,
-      updatedAt: new Date(),
-    })
-    .where(eq(qualityDocuments.docCode, docCode));
-
-  await appendAudit(db, {
-    actor: actor.email,
-    action: `sks.doc.${decision}`,
-    resource: docCode,
-    detail: `unit:${doc.unitCode}; status:${nextStatus}`,
-  });
+  await commitWithAudit(
+    db,
+    [
+      db
+        .update(qualityDocuments)
+        .set({
+          status: nextStatus,
+          approvedBy: actor.email,
+          decisionReason: reason,
+          updatedAt: new Date(),
+        })
+        .where(eq(qualityDocuments.docCode, docCode)),
+    ],
+    [
+      {
+        actor: actor.email,
+        action: `sks.doc.${decision}`,
+        resource: docCode,
+        detail: `unit:${doc.unitCode}; status:${nextStatus}`,
+      },
+    ],
+  );
 
   return { docCode, status: nextStatus };
 }
@@ -451,24 +530,30 @@ export async function createQualityIncident(
   const reference = makeRef("KLT");
   const now = new Date();
 
-  await db.insert(qualityIncidents).values({
-    reference,
-    kind,
-    unitCode,
-    summary,
-    status: "acik",
-    reporterEmail: actor.email,
-    ownerUnit,
-    createdAt: now,
-    updatedAt: now,
-  });
-
-  await appendAudit(db, {
-    actor: actor.email,
-    action: "sks.incident.create",
-    resource: reference,
-    detail: `kind:${kind}; from:${unitCode}; owner:${ownerUnit}`,
-  });
+  await commitWithAudit(
+    db,
+    [
+      db.insert(qualityIncidents).values({
+        reference,
+        kind,
+        unitCode,
+        summary,
+        status: "acik",
+        reporterEmail: actor.email,
+        ownerUnit,
+        createdAt: now,
+        updatedAt: now,
+      }),
+    ],
+    [
+      {
+        actor: actor.email,
+        action: "sks.incident.create",
+        resource: reference,
+        detail: `kind:${kind}; from:${unitCode}; owner:${ownerUnit}`,
+      },
+    ],
+  );
 
   return { reference, status: "acik" };
 }
@@ -490,16 +575,23 @@ export async function updateQualityIncident(
     const nextUnit = cleanText(input.nextUnitCode, "Hedef birim", 2, 10).toUpperCase();
     if (!unitExists(nextUnit)) throw new SecurityError(400, "Geçersiz hedef birim.", "INVALID_UNIT");
     const reason = redactForDisplay(cleanText(input.reason, "Aktarım gerekçesi", 5, 300));
-    await db
-      .update(qualityIncidents)
-      .set({ ownerUnit: nextUnit, status: "incelemede", decisionReason: reason, updatedAt: now })
-      .where(eq(qualityIncidents.reference, reference));
-    await appendAudit(db, {
-      actor: actor.email,
-      action: "sks.incident.transfer",
-      resource: reference,
-      detail: `from:${inc.ownerUnit}; to:${nextUnit}`,
-    });
+    await commitWithAudit(
+      db,
+      [
+        db
+          .update(qualityIncidents)
+          .set({ ownerUnit: nextUnit, status: "incelemede", decisionReason: reason, updatedAt: now })
+          .where(eq(qualityIncidents.reference, reference)),
+      ],
+      [
+        {
+          actor: actor.email,
+          action: "sks.incident.transfer",
+          resource: reference,
+          detail: `from:${inc.ownerUnit}; to:${nextUnit}`,
+        },
+      ],
+    );
     return { reference, ownerUnit: nextUnit, status: "incelemede" };
   }
 
@@ -510,16 +602,23 @@ export async function updateQualityIncident(
       : decision === "dof"
         ? "Düzeltici/Önleyici Faaliyet (DÖF) açıldı."
         : "Kayıt incelemeye alındı ve onaylandı.";
-    await db
-      .update(qualityIncidents)
-      .set({ status: nextStatus, assignedTo: actor.email, decisionReason: reason, updatedAt: now })
-      .where(eq(qualityIncidents.reference, reference));
-    await appendAudit(db, {
-      actor: actor.email,
-      action: `sks.incident.${decision}`,
-      resource: reference,
-      detail: `unit:${inc.ownerUnit}; status:${nextStatus}`,
-    });
+    await commitWithAudit(
+      db,
+      [
+        db
+          .update(qualityIncidents)
+          .set({ status: nextStatus, assignedTo: actor.email, decisionReason: reason, updatedAt: now })
+          .where(eq(qualityIncidents.reference, reference)),
+      ],
+      [
+        {
+          actor: actor.email,
+          action: `sks.incident.${decision}`,
+          resource: reference,
+          detail: `unit:${inc.ownerUnit}; status:${nextStatus}`,
+        },
+      ],
+    );
     return { reference, status: nextStatus };
   }
 
@@ -530,16 +629,23 @@ export async function updateQualityIncident(
         : input.reason
           ? redactForDisplay(cleanText(input.reason, "Kapanış notu", 2, 300))
           : "İşlem tamamlandı ve kapatıldı.";
-    await db
-      .update(qualityIncidents)
-      .set({ status: "kapandi", assignedTo: actor.email, decisionReason: reason, updatedAt: now })
-      .where(eq(qualityIncidents.reference, reference));
-    await appendAudit(db, {
-      actor: actor.email,
-      action: `sks.incident.${decision}`,
-      resource: reference,
-      detail: `unit:${inc.ownerUnit}; decision:${decision}`,
-    });
+    await commitWithAudit(
+      db,
+      [
+        db
+          .update(qualityIncidents)
+          .set({ status: "kapandi", assignedTo: actor.email, decisionReason: reason, updatedAt: now })
+          .where(eq(qualityIncidents.reference, reference)),
+      ],
+      [
+        {
+          actor: actor.email,
+          action: `sks.incident.${decision}`,
+          resource: reference,
+          detail: `unit:${inc.ownerUnit}; decision:${decision}`,
+        },
+      ],
+    );
     return { reference, status: "kapandi" };
   }
 

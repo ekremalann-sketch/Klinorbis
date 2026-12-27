@@ -1,12 +1,17 @@
 // Kurumsal adım adım süreç izleme zinciri (/api/intake) ve SKS/Kalite (/api/sks) regresyon testleri.
 // Yalnız sentetik test verisi kullanılır; klinik karar veya semptom triyajı yoktur.
 import assert from "node:assert/strict";
+import { readdir, readFile } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { browserJson, createD1, loadRoute, ORIGIN, setRuntime } from "./helpers/route-harness.mjs";
 
 const guided = await loadRoute("lib/guided-intake.ts");
 const flowAnalytics = await loadRoute("lib/flow-analytics.ts");
 const sksLib = await loadRoute("lib/sks-operations.ts");
+const privacyLib = await loadRoute("lib/privacy.ts");
+const pilotLib = await loadRoute("lib/pilot-automation.ts");
+const dbMod = await loadRoute("db/index.ts");
 const intakeRoute = await loadRoute("app/api/intake/route.ts");
 const sksRoute = await loadRoute("app/api/sks/route.ts");
 
@@ -173,7 +178,26 @@ test("süreç izleme zinciri tam yaşam döngüsü: create → accept → SoD ap
     assert.equal(goodReject.status, 200);
     assert.equal((await goodReject.json()).chain.currentUnitCode, "TKH");
 
-    // 7. Süreci tamamla ve kapat.
+    // 7. İade edilen iş henüz kabul edilmediği için doğrudan kapatılamaz (409 NOT_ACCEPTED).
+    const prematureDone = await intakeRoute.POST(
+      browserJson("/api/intake", { action: "complete", reference: ref, reason: "Kabul öncesi kapatma denemesi." }, "teknik.mudur@klinorbis.test"),
+    );
+    assert.equal(prematureDone.status, 409);
+    assert.equal((await prematureDone.json()).code, "NOT_ACCEPTED");
+
+    // Çağrı görevlisi başka birimin (TKH) zincirini kapatamaz (403 UNIT_ACCESS_DENIED).
+    const crossUnitClose = await intakeRoute.POST(
+      browserJson("/api/intake", { action: "complete", reference: ref, reason: "Yetkisiz kapatma denemesi." }, "cagri@klinorbis.test"),
+    );
+    assert.equal(crossUnitClose.status, 403);
+    assert.equal((await crossUnitClose.json()).code, "UNIT_ACCESS_DENIED");
+
+    // Teknik müdür önce kabul eder, ardından süreci tamamlar ve kapatır.
+    const reAccept = await intakeRoute.POST(
+      browserJson("/api/intake", { action: "accept", reference: ref }, "teknik.mudur@klinorbis.test"),
+    );
+    assert.equal(reAccept.status, 200);
+
     const doneRes = await intakeRoute.POST(
       browserJson("/api/intake", { action: "complete", reference: ref, reason: "Kapı motoru yenilendi ve test edildi." }, "teknik.mudur@klinorbis.test"),
     );
@@ -181,7 +205,7 @@ test("süreç izleme zinciri tam yaşam döngüsü: create → accept → SoD ap
     const doneData = await doneRes.json();
     assert.equal(doneData.chain.status, "tamamlandi");
     assert.ok(doneData.chain.closedAt);
-    assert.equal(doneData.chain.hops.length, 7);
+    assert.equal(doneData.chain.hops.length, 8);
 
     // 8. HMAC denetim izi zincir bütünlüğü doğrulaması.
     const audits = sqlite.prepare("SELECT id, previous_hash, current_hash FROM audit_logs ORDER BY id ASC").all();
@@ -390,4 +414,182 @@ test("flow-analytics: 4 klinik dışı otomasyon zinciri ve canlı verimlilik KP
   assert.equal(kpis.bottleneckUnit?.unitCode, "BMD");
   assert.equal(kpis.bottleneckUnit?.avgWaitMinutes, 11.5);
   assert.equal(kpis.bottleneckUnit?.openCount, 1);
+});
+
+test("POST /api/intake action:'suggest' çalışır ve GET ?suggest= URL sorgusu kaldırılmıştır", async () => {
+  const { sqlite, getReq } = await setupEnv();
+  try {
+    const postRes = await intakeRoute.POST(
+      browserJson(
+        "/api/intake",
+        { action: "suggest", channel: "Telefon", query: "B Blok asansör kapısı kapanmıyor" },
+        "cagri@klinorbis.test",
+      ),
+    );
+    assert.equal(postRes.status, 200);
+    const postData = await postRes.json();
+    assert.equal(postData.suggestion.targetUnitCode, "TKH");
+    assert.equal(postData.suggestion.clinicalInterpreted, false);
+
+    // GET ?suggest=... artık öneri döndürmez; normal liste yanıtı döner.
+    const getRes = await intakeRoute.GET(getReq("/api/intake?suggest=asansor&channel=Telefon", "cagri@klinorbis.test"));
+    assert.equal(getRes.status, 200);
+    const getData = await getRes.json();
+    assert.equal("suggestion" in getData, false);
+    assert.ok(Array.isArray(getData.chains));
+  } finally {
+    sqlite.close();
+  }
+});
+
+test("privacy: TC/TCKN/kimlik etiketli 11 haneli diziler sağlama toplamı geçersiz olsa da [TCKN_MASKED] olur", () => {
+  const r1 = privacyLib.redactPII("TC 12345678901 kaydı kontrol edilecek");
+  assert.equal(r1.maskedText, "TC [TCKN_MASKED] kaydı kontrol edilecek");
+  assert.ok(r1.detected.includes("TCKN"));
+
+  const r2 = privacyLib.redactPII("TCKN: 12345678901, Kimlik no: 98765432109");
+  assert.equal(r2.maskedText, "TCKN: [TCKN_MASKED], Kimlik no: [TCKN_MASKED]");
+  assert.ok(r2.detected.includes("TCKN"));
+
+  // Etiketsiz ve sağlama toplamı geçersiz 11 haneli sayıya dokunulmaz.
+  const r3 = privacyLib.redactPII("Sipariş numarası 12345678901");
+  assert.equal(r3.maskedText, "Sipariş numarası 12345678901");
+});
+
+test("SKS: hedef aralık dışı ölçüm (3.2 bar / 4.0-5.0 bar) otomatik uygunsuz olur ve Günlük dueAt +24 saattir", async () => {
+  const { sqlite } = await setupEnv();
+  try {
+    const beforeMs = Date.now();
+    const outOfRange = await sksRoute.POST(
+      browserJson(
+        "/api/sks",
+        {
+          action: "create-check",
+          category: "medikal_gaz",
+          title: "Oksijen basıncı düşüş testi",
+          unitCode: "TKH",
+          period: "Günlük",
+          targetValue: "4.0-5.0 bar",
+          measuredValue: "3.2 bar",
+          status: "uygun", // İstemci uygun gönderse bile sunucu uygunsuz olarak zorlamalıdır
+        },
+        "teknik.gorevli@klinorbis.test",
+      ),
+    );
+    assert.equal(outOfRange.status, 201);
+    const data = await outOfRange.json();
+    assert.equal(data.status, "uygunsuz");
+
+    const row = sqlite.prepare("SELECT status, due_at, created_at FROM sks_periodic_checks WHERE reference = ?").get(data.reference);
+    assert.equal(row.status, "uygunsuz");
+    // Günlük periyot için due_at = created_at + 24 saat (7 gün değil)
+    const diffHours = Math.round((Number(row.due_at) - Number(row.created_at)) / 3_600_000);
+    assert.equal(diffHours, 24);
+    assert.ok(Number(row.due_at) >= beforeMs + 23 * 3_600_000 && Number(row.due_at) <= Date.now() + 25 * 3_600_000);
+
+    // Virgüllü ondalık aralık ("4,0-5,0") da kontrol edilir.
+    assert.equal(sksLib.evaluateMeasuredAgainstTarget("4,0-5,0", "5,4 bar"), "uygunsuz");
+    assert.equal(sksLib.evaluateMeasuredAgainstTarget("4,0-5,0", "4,5 bar"), "uygun");
+  } finally {
+    sqlite.close();
+  }
+});
+
+test("atomik denetim kaydı: audit_logs yazımı başarısız olursa süreç ve SKS durumu geri alınır", async () => {
+  const { sqlite } = await setupEnv();
+  try {
+    // audit_logs eklemesini engelleyen sentetik tetikleyici ile işlem geri alma kanıtı.
+    sqlite.exec(`
+      CREATE TRIGGER fail_audit_for_test BEFORE INSERT ON audit_logs
+      BEGIN SELECT RAISE(ABORT, 'FORCED_AUDIT_FAILURE'); END;
+    `);
+
+    const chainRes = await intakeRoute.POST(
+      browserJson(
+        "/api/intake",
+        { action: "create", sourceChannel: "Telefon", title: "Atomik test asansör arızası" },
+        "cagri@klinorbis.test",
+      ),
+    );
+    assert.equal(chainRes.status, 500);
+    const chainCount = sqlite.prepare("SELECT COUNT(*) AS c FROM process_chains").get().c;
+    const hopCount = sqlite.prepare("SELECT COUNT(*) AS c FROM process_chain_hops").get().c;
+    assert.equal(chainCount, 0, "denetim hatasında process_chains satırı geri alınmalıdır");
+    assert.equal(hopCount, 0, "denetim hatasında process_chain_hops satırları geri alınmalıdır");
+
+    const sksRes = await sksRoute.POST(
+      browserJson(
+        "/api/sks",
+        {
+          action: "create-check",
+          category: "su_klor",
+          title: "Klor ölçüm atomik testi",
+          unitCode: "TKH",
+          period: "Günlük",
+          targetValue: "0.2-0.5 ppm",
+          measuredValue: "0.3 ppm",
+          status: "uygun",
+        },
+        "teknik.gorevli@klinorbis.test",
+      ),
+    );
+    assert.equal(sksRes.status, 500);
+    const checkCount = sqlite.prepare("SELECT COUNT(*) AS c FROM sks_periodic_checks").get().c;
+    assert.equal(checkCount, 0, "denetim hatasında sks_periodic_checks satırı geri alınmalıdır");
+  } finally {
+    sqlite.close();
+  }
+});
+
+test("pilot-automation: demoEnabled kapalıyken canlı tablolara sentetik kayıt yazılmaz", async () => {
+  const { sqlite } = await setupEnv();
+  try {
+    const db = dbMod.getDb();
+    await pilotLib.ensurePilotBaseline(db);
+    const hb = await pilotLib.advancePilotAutomation(db, new Date());
+    assert.equal(hb.enabled, false);
+    for (const table of ["tickets", "operational_tasks", "call_sessions", "approvals", "workflow_jobs", "automation_events"]) {
+      const count = sqlite.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get().c;
+      assert.equal(count, 0, `demo kapalıyken ${table} tablosuna yazılmamalı`);
+    }
+  } finally {
+    sqlite.close();
+  }
+});
+
+test("drizzle/meta/_journal.json tüm SQL migrasyonlarını içerir ve temiz SQLite veritabanına sırayla uygulanır", async () => {
+  const drizzleDir = new URL("../drizzle/", import.meta.url);
+  const journalRaw = await readFile(new URL("../drizzle/meta/_journal.json", import.meta.url), "utf8");
+  const journal = JSON.parse(journalRaw);
+  const diskFiles = (await readdir(drizzleDir)).filter((f) => f.endsWith(".sql")).sort();
+  const journalTags = journal.entries.map((e) => `${e.tag}.sql`);
+
+  assert.ok(journalTags.includes("0024_kurumsal_akis_izleme.sql"));
+  assert.ok(journalTags.includes("0025_sks_ve_kalite.sql"));
+  assert.deepEqual([...journalTags].sort(), diskFiles, "tüm migrasyon dosyaları _journal.json içinde kayıtlı olmalıdır");
+
+  const fresh = new DatabaseSync(":memory:");
+  try {
+    for (const entry of journal.entries) {
+      const sqlText = await readFile(new URL(`../drizzle/${entry.tag}.sql`, import.meta.url), "utf8");
+      for (const stmt of sqlText.split("--> statement-breakpoint")) {
+        if (stmt.trim()) fresh.exec(stmt);
+      }
+    }
+    const tables = new Set(
+      fresh.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name),
+    );
+    for (const expected of [
+      "process_chains",
+      "process_chain_hops",
+      "sks_periodic_checks",
+      "medical_waste_logs",
+      "quality_documents",
+      "quality_incidents",
+    ]) {
+      assert.ok(tables.has(expected), `${expected} tablosu migrasyonlarla oluşmalıdır`);
+    }
+  } finally {
+    fresh.close();
+  }
 });

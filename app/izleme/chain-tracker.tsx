@@ -140,20 +140,34 @@ export default function ChainTracker() {
     };
   }, [statusFilter, channelFilter]);
 
-  // Canlı deterministik klinik dışı rota önizlemesi
+  // Canlı deterministik klinik dışı rota önizlemesi (serbest metin URL yerine POST gövdesinde gönderilir)
   useEffect(() => {
+    const controller = new AbortController();
     const timer = setTimeout(() => {
-      const qs = new URLSearchParams({ channel });
-      if (requestTypeCode) qs.set("type", requestTypeCode);
-      if (title.trim()) qs.set("suggest", title.trim());
-      fetch(`/api/intake?${qs.toString()}`, { cache: "no-store" })
+      fetch("/api/intake", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-klinorbis-request": "browser",
+        },
+        body: JSON.stringify({
+          action: "suggest",
+          channel,
+          requestTypeCode: requestTypeCode || undefined,
+          query: title.trim() || undefined,
+        }),
+        signal: controller.signal,
+      })
         .then((r) => (r.ok ? (r.json() as Promise<{ suggestion?: GuidedIntakeSuggestion }>) : Promise.resolve(null)))
         .then((d) => {
           if (d?.suggestion) setSuggestion(d.suggestion);
         })
         .catch(() => {});
     }, 180);
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [channel, requestTypeCode, title]);
 
   const selectedChain = useMemo(
@@ -222,6 +236,14 @@ export default function ChainTracker() {
   }
 
   const isClosed = selectedChain?.status === "tamamlandi" || selectedChain?.status === "reddedildi";
+  const canCloseSelected = Boolean(
+    selectedChain &&
+      !isClosed &&
+      selectedChain.currentOwner &&
+      selectedChain.status !== "acik" &&
+      snap?.actor &&
+      (snap.actor.role === "operations_manager" || snap.actor.unitCodes.includes(selectedChain.currentUnitCode)),
+  );
 
   return (
     <CorporateShell
@@ -567,19 +589,21 @@ export default function ChainTracker() {
                             >
                               Onayla (SoD)
                             </button>
-                            <button
-                              type="button"
-                              className="iz-btn secondary"
-                              disabled={busy}
-                              onClick={() =>
-                                void runAction(
-                                  { action: "complete", reference: selectedChain.reference },
-                                  "Süreç tamamlandı ve kapatıldı.",
-                                )
-                              }
-                            >
-                              Tamamla ve Kapat
-                            </button>
+                            {canCloseSelected && (
+                              <button
+                                type="button"
+                                className="iz-btn secondary"
+                                disabled={busy}
+                                onClick={() =>
+                                  void runAction(
+                                    { action: "complete", reference: selectedChain.reference },
+                                    "Süreç tamamlandı ve kapatıldı.",
+                                  )
+                                }
+                              >
+                                Tamamla ve Kapat
+                              </button>
+                            )}
                           </div>
 
                           <div className="iz-action-box">

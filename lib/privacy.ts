@@ -20,6 +20,10 @@ export function redactPII(input: string): RedactionResult {
     maskedText = maskedText.replace(/(?<![\p{L}\p{N}._%+-])[\p{L}\p{N}._%+-]{1,64}@[\p{L}\p{N}-]{1,63}(?:\.[\p{L}\p{N}-]{1,63}){1,8}/gu, () => mark("E-POSTA", "[EMAIL_MASKED]"));
   }
   maskedText = maskedText.replace(/\b[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]){11,30}\b/gi, () => mark("IBAN", "[IBAN_MASKED]"));
+  maskedText = maskedText.replace(
+    /(?<![\p{L}\p{N}])((?:t\.?\s*c\.?\s*(?:k\.?\s*n\.?|kimlik(?:\s+no)?)?|tckn|kimlik(?:\s+no)?)\s*[:=#-]?\s*)(?:\d[ .-]?){10}\d(?!\d)/giu,
+    (_m, prefix: string) => `${prefix}${mark("TCKN", "[TCKN_MASKED]")}`,
+  );
   maskedText = maskedText.replace(/(?<!\d)(?:[1-9][ .-]?)(?:\d[ .-]?){9}\d(?!\d)/g, value => validTckn(value.replace(/\D/g, "")) ? mark("TCKN", "[TCKN_MASKED]") : value);
   maskedText = maskedText.replace(/(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)/g, value => validCard(value) ? mark("KART", "[CARD_MASKED]") : value);
   maskedText = maskedText.replace(/\+\d{1,3}[\s().-]*(?:\d[\s().-]*){7,12}\d(?!\d)/g, () => mark("TELEFON", "[PHONE_MASKED]"));

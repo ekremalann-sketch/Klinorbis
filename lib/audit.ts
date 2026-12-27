@@ -47,3 +47,21 @@ export async function auditRows(db:ReturnType<typeof import("../db").getDb>,entr
 export async function auditStatements(db:ReturnType<typeof import("../db").getDb>,entries:AuditEntry[]){
  return (await auditRows(db,entries)).map((row)=>db.insert(auditLogs).values(row));
 }
+
+type AuditDb=ReturnType<typeof import("../db").getDb>;
+type BatchStatement=Parameters<AuditDb["batch"]>[0][number];
+
+/** Durum değişikliklerini ve HMAC zincirli denetim kaydını tek atomik batch içinde yazar; denetim başarısız olursa tüm işlem geri alınır. */
+export async function commitWithAudit(db:AuditDb,statements:BatchStatement[],entries:AuditEntry[]){
+ for(let attempt=0;attempt<6;attempt++){
+  const audits=await auditStatements(db,entries);
+  const all=[...statements,...audits] as [BatchStatement,...BatchStatement[]];
+  try{
+   return await db.batch(all);
+  }catch(error){
+   if(auditHeadConflict(error)&&attempt<5)continue;
+   throw error;
+  }
+ }
+ throw new Error("Audit head contention; retry transaction");
+}

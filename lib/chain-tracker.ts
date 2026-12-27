@@ -4,7 +4,7 @@
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { getDb } from "../db";
 import { processChainHops, processChains, routingRules } from "../db/schema";
-import { appendAudit } from "./audit";
+import { commitWithAudit } from "./audit";
 import {
   CHANNEL_ENTRY_POINTS,
   isIntakeChannel,
@@ -14,7 +14,6 @@ import {
 } from "./guided-intake";
 import { maskEmail, redactForDisplay, redactPII } from "./privacy";
 import {
-  canAccessUnit,
   cleanText,
   requireUnitAccess,
   SecurityError,
@@ -237,57 +236,61 @@ export async function createChain(
   const slaDueAt = new Date(now.getTime() + suggestion.slaMinutes * 60_000);
   const reference = makeChainReference();
 
-  await db.batch([
-    db.insert(processChains).values({
-      reference,
-      sourceChannel: input.sourceChannel,
-      callerRef: maskedCaller,
-      requestTypeCode: suggestion.requestTypeCode,
-      title: maskedTitle,
-      location: maskedLocation,
-      intakeActor: actor.email,
-      currentUnitCode: targetUnitCode,
-      currentOwner: null,
-      status: "acik",
-      slaDueAt,
-      createdAt: now,
-      updatedAt: now,
-      closedAt: null,
-    }),
-    db.insert(processChainHops).values({
-      chainReference: reference,
-      hopIndex: 0,
-      action: "alindi",
-      fromUnitCode: entryUnit,
-      toUnitCode: entryUnit,
-      givenBy: null,
-      receivedBy: actor.email,
-      decision: null,
-      reason: `${input.sourceChannel} kanalından kayıt alındı.`,
-      durationSec: 0,
-      createdAt: now,
-    }),
-    db.insert(processChainHops).values({
-      chainReference: reference,
-      hopIndex: 1,
-      action: "yonlendirildi",
-      fromUnitCode: entryUnit,
-      toUnitCode: targetUnitCode,
-      givenBy: actor.email,
-      receivedBy: null,
-      decision: null,
-      reason: `${suggestion.requestTypeLabel} · ${unitLabelOf(targetUnitCode)} birimine yönlendirildi.`,
-      durationSec: 0,
-      createdAt: now,
-    }),
-  ]);
-
-  await appendAudit(db, {
-    actor: actor.email,
-    action: "chain.create",
-    resource: reference,
-    detail: `channel:${input.sourceChannel}; type:${suggestion.requestTypeCode}; to:${targetUnitCode}`,
-  });
+  await commitWithAudit(
+    db,
+    [
+      db.insert(processChains).values({
+        reference,
+        sourceChannel: input.sourceChannel,
+        callerRef: maskedCaller,
+        requestTypeCode: suggestion.requestTypeCode,
+        title: maskedTitle,
+        location: maskedLocation,
+        intakeActor: actor.email,
+        currentUnitCode: targetUnitCode,
+        currentOwner: null,
+        status: "acik",
+        slaDueAt,
+        createdAt: now,
+        updatedAt: now,
+        closedAt: null,
+      }),
+      db.insert(processChainHops).values({
+        chainReference: reference,
+        hopIndex: 0,
+        action: "alindi",
+        fromUnitCode: entryUnit,
+        toUnitCode: entryUnit,
+        givenBy: null,
+        receivedBy: actor.email,
+        decision: null,
+        reason: `${input.sourceChannel} kanalından kayıt alındı.`,
+        durationSec: 0,
+        createdAt: now,
+      }),
+      db.insert(processChainHops).values({
+        chainReference: reference,
+        hopIndex: 1,
+        action: "yonlendirildi",
+        fromUnitCode: entryUnit,
+        toUnitCode: targetUnitCode,
+        givenBy: actor.email,
+        receivedBy: null,
+        decision: null,
+        reason: `${suggestion.requestTypeLabel} · ${unitLabelOf(targetUnitCode)} birimine yönlendirildi.`,
+        durationSec: 0,
+        createdAt: now,
+      }),
+    ],
+    [
+      {
+        actor: actor.email,
+        action: "chain.create",
+        resource: reference,
+        detail: `channel:${input.sourceChannel}; type:${suggestion.requestTypeCode}; to:${targetUnitCode}`,
+      },
+    ],
+  );
 
   const { chain, hops } = await getChainWithHops(db, reference);
   return { chain: serializeChain(chain, hops, Date.now()), suggestion };
@@ -309,36 +312,44 @@ export async function acceptChain(db: Db, actor: RequestActor, reference: string
   const durationSec = Math.max(0, Math.round((now.getTime() - lastAt) / 1000));
   const nextIndex = (lastHop?.hopIndex ?? -1) + 1;
 
-  const updated = await db
-    .update(processChains)
-    .set({ currentOwner: actor.email, status: "islemde", updatedAt: now })
-    .where(and(eq(processChains.reference, reference), isNull(processChains.currentOwner), sql`${processChains.status} IN ('acik', 'islemde', 'onay_bekliyor')`))
-    .returning({ reference: processChains.reference });
-
-  if (!updated.length) {
-    throw new SecurityError(409, "Bu adım eşzamanlı başka bir işlemle kabul edildi.", "ALREADY_ACCEPTED");
+  try {
+    await commitWithAudit(
+      db,
+      [
+        db
+          .update(processChains)
+          .set({ currentOwner: actor.email, status: "islemde", updatedAt: now })
+          .where(and(eq(processChains.reference, reference), isNull(processChains.currentOwner), sql`${processChains.status} IN ('acik', 'islemde', 'onay_bekliyor')`))
+          .returning({ reference: processChains.reference }),
+        db.insert(processChainHops).values({
+          chainReference: reference,
+          hopIndex: nextIndex,
+          action: "kabul_edildi",
+          fromUnitCode: chain.currentUnitCode,
+          toUnitCode: chain.currentUnitCode,
+          givenBy: lastHop?.givenBy ?? chain.intakeActor,
+          receivedBy: actor.email,
+          decision: null,
+          reason: "Birim sorumlusu / görevlisi tarafından teslim alındı.",
+          durationSec,
+          createdAt: now,
+        }),
+      ],
+      [
+        {
+          actor: actor.email,
+          action: "chain.accept",
+          resource: reference,
+          detail: `unit:${chain.currentUnitCode}; hop:${nextIndex}`,
+        },
+      ],
+    );
+  } catch (error) {
+    if (/UNIQUE|constraint/i.test(`${String(error)} ${String((error as { cause?: unknown })?.cause ?? "")}`)) {
+      throw new SecurityError(409, "Bu adım eşzamanlı başka bir işlemle kabul edildi.", "ALREADY_ACCEPTED");
+    }
+    throw error;
   }
-
-  await db.insert(processChainHops).values({
-    chainReference: reference,
-    hopIndex: nextIndex,
-    action: "kabul_edildi",
-    fromUnitCode: chain.currentUnitCode,
-    toUnitCode: chain.currentUnitCode,
-    givenBy: lastHop?.givenBy ?? chain.intakeActor,
-    receivedBy: actor.email,
-    decision: null,
-    reason: "Birim sorumlusu / görevlisi tarafından teslim alındı.",
-    durationSec,
-    createdAt: now,
-  });
-
-  await appendAudit(db, {
-    actor: actor.email,
-    action: "chain.accept",
-    resource: reference,
-    detail: `unit:${chain.currentUnitCode}; hop:${nextIndex}`,
-  });
 
   const refreshed = await getChainWithHops(db, reference);
   return serializeChain(refreshed.chain, refreshed.hops, Date.now());
@@ -391,37 +402,41 @@ export async function approveChain(
   const nextIndex = (lastHop?.hopIndex ?? -1) + 1;
   const targetUnit = nextUnit ?? chain.currentUnitCode;
 
-  await db.batch([
-    db
-      .update(processChains)
-      .set({
-        currentUnitCode: targetUnit,
-        currentOwner: nextUnit ? null : chain.currentOwner,
-        status: nextUnit ? "acik" : "islemde",
-        updatedAt: now,
-      })
-      .where(eq(processChains.reference, reference)),
-    db.insert(processChainHops).values({
-      chainReference: reference,
-      hopIndex: nextIndex,
-      action: "onaylandi",
-      fromUnitCode: chain.currentUnitCode,
-      toUnitCode: targetUnit,
-      givenBy: actor.email,
-      receivedBy: nextUnit ? null : chain.currentOwner,
-      decision: "approved",
-      reason,
-      durationSec,
-      createdAt: now,
-    }),
-  ]);
-
-  await appendAudit(db, {
-    actor: actor.email,
-    action: "chain.approve",
-    resource: reference,
-    detail: `from:${chain.currentUnitCode}; to:${targetUnit}; hop:${nextIndex}`,
-  });
+  await commitWithAudit(
+    db,
+    [
+      db
+        .update(processChains)
+        .set({
+          currentUnitCode: targetUnit,
+          currentOwner: nextUnit ? null : chain.currentOwner,
+          status: nextUnit ? "acik" : "islemde",
+          updatedAt: now,
+        })
+        .where(eq(processChains.reference, reference)),
+      db.insert(processChainHops).values({
+        chainReference: reference,
+        hopIndex: nextIndex,
+        action: "onaylandi",
+        fromUnitCode: chain.currentUnitCode,
+        toUnitCode: targetUnit,
+        givenBy: actor.email,
+        receivedBy: nextUnit ? null : chain.currentOwner,
+        decision: "approved",
+        reason,
+        durationSec,
+        createdAt: now,
+      }),
+    ],
+    [
+      {
+        actor: actor.email,
+        action: "chain.approve",
+        resource: reference,
+        detail: `from:${chain.currentUnitCode}; to:${targetUnit}; hop:${nextIndex}`,
+      },
+    ],
+  );
 
   const refreshed = await getChainWithHops(db, reference);
   return serializeChain(refreshed.chain, refreshed.hops, Date.now());
@@ -449,38 +464,42 @@ export async function rejectChain(
   const shouldReturn = input.returnToPrevious === true && Boolean(previousHop?.fromUnitCode);
   const nextUnit = shouldReturn ? previousHop!.fromUnitCode! : chain.currentUnitCode;
 
-  await db.batch([
-    db
-      .update(processChains)
-      .set({
-        currentUnitCode: nextUnit,
-        currentOwner: null,
-        status: shouldReturn ? "acik" : "reddedildi",
-        closedAt: shouldReturn ? null : now,
-        updatedAt: now,
-      })
-      .where(eq(processChains.reference, reference)),
-    db.insert(processChainHops).values({
-      chainReference: reference,
-      hopIndex: nextIndex,
-      action: "reddedildi",
-      fromUnitCode: chain.currentUnitCode,
-      toUnitCode: nextUnit,
-      givenBy: actor.email,
-      receivedBy: null,
-      decision: "rejected",
-      reason,
-      durationSec,
-      createdAt: now,
-    }),
-  ]);
-
-  await appendAudit(db, {
-    actor: actor.email,
-    action: "chain.reject",
-    resource: reference,
-    detail: `unit:${chain.currentUnitCode}; returned:${shouldReturn}; to:${nextUnit}`,
-  });
+  await commitWithAudit(
+    db,
+    [
+      db
+        .update(processChains)
+        .set({
+          currentUnitCode: nextUnit,
+          currentOwner: null,
+          status: shouldReturn ? "acik" : "reddedildi",
+          closedAt: shouldReturn ? null : now,
+          updatedAt: now,
+        })
+        .where(eq(processChains.reference, reference)),
+      db.insert(processChainHops).values({
+        chainReference: reference,
+        hopIndex: nextIndex,
+        action: "reddedildi",
+        fromUnitCode: chain.currentUnitCode,
+        toUnitCode: nextUnit,
+        givenBy: actor.email,
+        receivedBy: null,
+        decision: "rejected",
+        reason,
+        durationSec,
+        createdAt: now,
+      }),
+    ],
+    [
+      {
+        actor: actor.email,
+        action: "chain.reject",
+        resource: reference,
+        detail: `unit:${chain.currentUnitCode}; returned:${shouldReturn}; to:${nextUnit}`,
+      },
+    ],
+  );
 
   const refreshed = await getChainWithHops(db, reference);
   return serializeChain(refreshed.chain, refreshed.hops, Date.now());
@@ -512,37 +531,41 @@ export async function transferChain(
   const durationSec = Math.max(0, Math.round((now.getTime() - lastAt) / 1000));
   const nextIndex = (lastHop?.hopIndex ?? -1) + 1;
 
-  await db.batch([
-    db
-      .update(processChains)
-      .set({
-        currentUnitCode: nextUnitCode,
-        currentOwner: null,
-        status: "acik",
-        updatedAt: now,
-      })
-      .where(eq(processChains.reference, reference)),
-    db.insert(processChainHops).values({
-      chainReference: reference,
-      hopIndex: nextIndex,
-      action: "aktarildi",
-      fromUnitCode: chain.currentUnitCode,
-      toUnitCode: nextUnitCode,
-      givenBy: actor.email,
-      receivedBy: null,
-      decision: "transferred",
-      reason,
-      durationSec,
-      createdAt: now,
-    }),
-  ]);
-
-  await appendAudit(db, {
-    actor: actor.email,
-    action: "chain.transfer",
-    resource: reference,
-    detail: `from:${chain.currentUnitCode}; to:${nextUnitCode}; hop:${nextIndex}`,
-  });
+  await commitWithAudit(
+    db,
+    [
+      db
+        .update(processChains)
+        .set({
+          currentUnitCode: nextUnitCode,
+          currentOwner: null,
+          status: "acik",
+          updatedAt: now,
+        })
+        .where(eq(processChains.reference, reference)),
+      db.insert(processChainHops).values({
+        chainReference: reference,
+        hopIndex: nextIndex,
+        action: "aktarildi",
+        fromUnitCode: chain.currentUnitCode,
+        toUnitCode: nextUnitCode,
+        givenBy: actor.email,
+        receivedBy: null,
+        decision: "transferred",
+        reason,
+        durationSec,
+        createdAt: now,
+      }),
+    ],
+    [
+      {
+        actor: actor.email,
+        action: "chain.transfer",
+        resource: reference,
+        detail: `from:${chain.currentUnitCode}; to:${nextUnitCode}; hop:${nextIndex}`,
+      },
+    ],
+  );
 
   const refreshed = await getChainWithHops(db, reference);
   return serializeChain(refreshed.chain, refreshed.hops, Date.now());
@@ -555,11 +578,12 @@ export async function completeChain(
   input: { reason?: unknown },
 ) {
   const { chain, hops } = await getChainWithHops(db, reference);
-  if (!canAccessUnit(actor, chain.currentUnitCode) && chain.intakeActor !== actor.email) {
-    throw new SecurityError(403, "Bu süreci kapatma yetkiniz yok.", "UNIT_ACCESS_DENIED");
-  }
+  requireUnitAccess(actor, chain.currentUnitCode);
   if (CLOSED_STATUSES.has(chain.status)) {
     throw new SecurityError(409, "Bu süreç zaten kapanmış.", "CHAIN_CLOSED");
+  }
+  if (!chain.currentOwner || chain.status === "acik") {
+    throw new SecurityError(409, "Kabul edilmemiş iş kapatılamaz.", "NOT_ACCEPTED");
   }
   const reason = input.reason
     ? redactForDisplay(cleanText(input.reason, "Kapanış notu", 2, 300))
@@ -570,36 +594,40 @@ export async function completeChain(
   const durationSec = Math.max(0, Math.round((now.getTime() - lastAt) / 1000));
   const nextIndex = (lastHop?.hopIndex ?? -1) + 1;
 
-  await db.batch([
-    db
-      .update(processChains)
-      .set({
-        status: "tamamlandi",
-        closedAt: now,
-        updatedAt: now,
-      })
-      .where(eq(processChains.reference, reference)),
-    db.insert(processChainHops).values({
-      chainReference: reference,
-      hopIndex: nextIndex,
-      action: "tamamlandi",
-      fromUnitCode: chain.currentUnitCode,
-      toUnitCode: chain.currentUnitCode,
-      givenBy: actor.email,
-      receivedBy: actor.email,
-      decision: "completed",
-      reason,
-      durationSec,
-      createdAt: now,
-    }),
-  ]);
-
-  await appendAudit(db, {
-    actor: actor.email,
-    action: "chain.complete",
-    resource: reference,
-    detail: `unit:${chain.currentUnitCode}; hop:${nextIndex}`,
-  });
+  await commitWithAudit(
+    db,
+    [
+      db
+        .update(processChains)
+        .set({
+          status: "tamamlandi",
+          closedAt: now,
+          updatedAt: now,
+        })
+        .where(eq(processChains.reference, reference)),
+      db.insert(processChainHops).values({
+        chainReference: reference,
+        hopIndex: nextIndex,
+        action: "tamamlandi",
+        fromUnitCode: chain.currentUnitCode,
+        toUnitCode: chain.currentUnitCode,
+        givenBy: actor.email,
+        receivedBy: actor.email,
+        decision: "completed",
+        reason,
+        durationSec,
+        createdAt: now,
+      }),
+    ],
+    [
+      {
+        actor: actor.email,
+        action: "chain.complete",
+        resource: reference,
+        detail: `unit:${chain.currentUnitCode}; hop:${nextIndex}`,
+      },
+    ],
+  );
 
   const refreshed = await getChainWithHops(db, reference);
   return serializeChain(refreshed.chain, refreshed.hops, Date.now());

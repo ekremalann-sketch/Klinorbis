@@ -169,6 +169,20 @@
       "when": 1795000000000,
       "tag": "0023_renkli_kodlar",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "6",
+      "when": 1795100000000,
+      "tag": "0024_kurumsal_akis_izleme",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "6",
+      "when": 1795200000000,
+      "tag": "0025_sks_ve_kalite",
+      "breakpoints": true
     }
   ]
 }

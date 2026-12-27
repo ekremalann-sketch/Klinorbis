@@ -27,21 +27,6 @@ export async function GET(request: Request) {
     const actor = await requireActor(request);
     const db = getDb();
     const url = new URL(request.url);
-    const suggest = url.searchParams.get("suggest");
-    const typeCode = url.searchParams.get("type");
-    const channelParam = url.searchParams.get("channel");
-
-    if (suggest !== null || typeCode !== null) {
-      const overrides = await loadRoutingOverrides(db);
-      const suggestion = suggestNonClinicalRoute({
-        channel: isIntakeChannel(channelParam) ? channelParam : "Telefon",
-        requestTypeCode: typeCode,
-        description: suggest,
-        routingOverrides: overrides,
-      });
-      return Response.json({ suggestion });
-    }
-
     const status = url.searchParams.get("status");
     const channel = url.searchParams.get("channel");
     const unitCode = url.searchParams.get("unitCode");
@@ -79,13 +64,32 @@ export async function POST(request: Request) {
     assertJsonRequest(request);
     assertBrowserMutation(request);
     const actor = await requireActor(request);
-    requireOperationalWriter(actor);
-    await enforceRateLimit(request, actor, "intake.mutate", 60, 60);
-
     const body = (await request.json()) as Record<string, unknown>;
     const action = typeof body.action === "string" ? body.action : "";
-    const reference = typeof body.reference === "string" ? body.reference.trim() : "";
     const db = getDb();
+
+    if (action === "suggest") {
+      await enforceRateLimit(request, actor, "intake.suggest", 120, 60);
+      const overrides = await loadRoutingOverrides(db);
+      const query = typeof body.query === "string" ? body.query : null;
+      const typeCode =
+        typeof body.requestTypeCode === "string"
+          ? body.requestTypeCode
+          : typeof body.type === "string"
+            ? body.type
+            : null;
+      const suggestion = suggestNonClinicalRoute({
+        channel: isIntakeChannel(body.channel) ? body.channel : "Telefon",
+        requestTypeCode: typeCode,
+        description: query,
+        routingOverrides: overrides,
+      });
+      return Response.json({ suggestion });
+    }
+
+    requireOperationalWriter(actor);
+    await enforceRateLimit(request, actor, "intake.mutate", 60, 60);
+    const reference = typeof body.reference === "string" ? body.reference.trim() : "";
 
     if (action === "create") {
       const result = await createChain(db, actor, {
