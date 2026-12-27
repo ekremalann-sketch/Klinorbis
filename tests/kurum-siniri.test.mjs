@@ -171,3 +171,34 @@ await test('yatak sayısı: komuta, kapasite, yatak panosu ve rapor aynı sayıy
   const focus = JSON.parse((await get('operations-focus', mail('A', 'operations_manager'))).t);
   assert.match(JSON.stringify(focus), /"hazir":1|"ready":1|"value":1/);
 });
+
+await test('sayaçlar: diğer kuruma kayıt eklenmesi hiçbir yanıtı, sayıyı ya da süreyi değiştirmez', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 5 * 60_000 }); // süreler sabit; fark yalnız eklenen kayıttan gelebilir
+  const strip = (text) => { let d; try { d = JSON.parse(text); } catch { return text; } if (d && typeof d === 'object') for (const key of ['audit', 'requestId']) delete d[key]; return JSON.stringify(d); };
+  const snapshot = async (k) => { const out = {}; for (const route of OPEN.concat('operations-focus', 'staff')) if (api[route].GET) for (const role of ROLES) for (const query of QUERIES[route] ?? ['']) { clearLimits(); out[`${route}${query} ${k}/${role}`] = strip((await get(route, mail(k, role), query)).t); } return out; };
+  const problems = [];
+  for (const [k, o] of [['A', 'B'], ['B', 'A']]) {
+    await snapshot(k); // ilk okumanın kendi yan etkileri (denetim, yükseltme taraması) karşılaştırmaya girmez
+    const before = await snapshot(k), agent = mail(o, 'call_agent');
+    sqlite.exec('PRAGMA foreign_keys=OFF');
+    insert('staff_accounts', o, { email: mail(o, 'ek'), display_label: `ISARET${o} ek`, system_role: 'call_agent', active: 1 }); insert('simops_members', o, { email: mail(o, 'ek') });
+    for (const u of UNITS) {
+      insert('unit_memberships', o, { email: mail(o, 'ek'), unit_code: u, unit_role: 'Birim', active: 1 });
+      insert('simops_duty', o, { email: mail(o, 'ek'), unit: u, starts_at: now - H, ends_at: now + 8 * H, available: 1 });
+      insert('process_chains', o, { reference: `ZNC-EK-${o}${u}`, title: 'ek', current_unit_code: u, source_channel: 'Telefon', request_type_code: 'oda-temizligi', status: 'acik', sla_due_at: now - 2 * H, created_at: now - 3 * H, updated_at: now });
+      for (const status of ['queued', 'accepted', 'completed']) insert('operational_tasks', o, { reference: `TSK-EK-${o}${u}${status}`, unit_code: u, assigned_role: 'unit_staff', assigned_user: status === 'queued' ? null : agent, status, priority: 'Normal', title: 'ek', source_type: 'playbook', due_at: now - H, updated_at: now });
+      insert('service_requests', o, { reference: `TLP-EK-${o}${u}`, task_reference: `TSK-EK-${o}${u}queued`, requester_email: agent, unit_code: u, status: 'open' });
+      insert('staff_shifts', o, { reference: `VRD-EK-${o}${u}`, staff_email: mail(o, 'ek'), facility_code: INST[o], unit_code: u, role: 'call_agent', shift_code: 'G1', status: 'active', training: 0, started_at: now - H, ends_at: now + 6 * H });
+      insert('simops_beds', o, { id: `${o}-ek-${u}`, unit: u, hbys: 'vacant', physical: 'departed', cleaning: 'ready', technical: 1, staffed: 1, review: 0, observed_at: now - 1000, source_version: 1 });
+      insert('simops_jobs', o, { id: `IS-EK-${o}${u}`, kind: 'cleaning', bed: `${o}-ek-${u}`, unit: 'CTM', status: 'queued', version: 1, created_at: now - 3 * H, updated_at: now });
+      insert('sks_periodic_checks', o, { reference: `SKS-EK-${o}${u}`, unit_code: u, status: 'uygunsuz' });
+      insert('medical_waste_logs', o, { reference: `ATK-EK-${o}${u}`, unit_code: u, stored_at: now - 60 * H, max_hours: 48 });
+      insert('quality_documents', o, { doc_code: `DOK-EK-${o}${u}`, unit_code: u }); insert('quality_incidents', o, { reference: `OLY-EK-${o}${u}`, unit_code: u, owner_unit: u, status: 'acik' });
+      insert('shift_handoffs', o, { from_email: mail(o, 'ek'), to_email: agent, unit_code: u, status: 'pending' });
+    }
+    sqlite.exec('PRAGMA foreign_keys=ON');
+    const after = await snapshot(k);
+    for (const key of Object.keys(before)) if (before[key] !== after[key]) { let i = 0; while (before[key][i] === after[key][i]) i++; problems.push(`${key}: …${before[key].slice(Math.max(0, i - 50), i + 25)} → ${after[key].slice(Math.max(0, i - 10), i + 40)}`); }
+  }
+  assert.deepEqual(problems, []);
+});
