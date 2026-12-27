@@ -124,6 +124,8 @@ await test('yatış: hekim kararı sayacı başlatır; servis reddeder/kabul ede
   assert.equal((await post('hekim', { action: 'admit', reference: v, unit: 'GCR' })).s, 200);
   assert.equal(row("SELECT count(*) n FROM simops_admissions WHERE patient='HST-SIM-002'").n, 1, 'ikinci sayaç açılmaz');
   const y = step(v, 'yatis').reference;
+  // Yatak, hasta beklerken başka bir ayrılıştan sonra temizlenmiş olabilir; o eski iş bu ziyaretin çizelgesine karışmamalı.
+  sqlite.prepare("INSERT INTO simops_jobs(tenant,id,kind,bed,unit,status,authority,created_at,updated_at) VALUES('SIM-KURUM-A','SIM-CLN-ESKI','cleaning','GCR-SIM-201','CTM','done','x',?,?)").run(Date.now(), Date.now());
   assert.equal((await post('servis', { action: 'accept', reference: y })).s, 200);
   assert.equal((await post('servis', { action: 'finish', reference: y, bedId: 'GCR-SIM-201' })).s, 409, 'taşıma sürerken yerleştirilemez');
   const t = step(v, 'yatis-tasima').reference;
@@ -162,10 +164,11 @@ await test('taburcu: karar servis hekiminindir; dört adım aynı anda bitse de 
   assert.equal((await post('hemsire', { action: 'finish', reference: c })).s, 403);
   const exit = await Promise.all([post('servis', { action: 'finish', reference: c }), post('servis', { action: 'finish', reference: c })]);
   assert.deepEqual(exit.map((x) => x.s).sort(), [200, 409], JSON.stringify(exit.map((x) => x.d)));
-  assert.equal(row("SELECT count(*) n FROM simops_jobs WHERE kind='cleaning' AND bed='GCR-SIM-201'").n, 1);
+  assert.equal(row("SELECT count(*) n FROM simops_jobs WHERE kind='cleaning' AND bed='GCR-SIM-201' AND id<>'SIM-CLN-ESKI'").n, 1);
   assert.equal(row('SELECT outcome o FROM patient_visits WHERE reference=?', v).o, 'taburcu');
   assert.ok(notes('temizlik').includes('Yeni yatak temizlik görevi'));
   const d = (await get('servis', `?ziyaret=${v}`)).d.detail;
+  assert.ok(d.cleaning && d.cleaning.id !== 'SIM-CLN-ESKI');
   const labels = d.timeline.map((x) => x.label);
   for (const l of ['Kayıt', 'Provizyon sorunu', 'Poliklinik muayenesi', 'Tetkik', 'Servise yatış', 'Taburcu kararı', 'Vezne işlemleri', 'Fiziksel çıkış', 'Yatak temizliği']) assert.ok(labels.includes(l), l);
   assert.deepEqual(d.timeline.map((x) => x.at), d.timeline.map((x) => x.at).sort((a, b) => a - b));
@@ -190,6 +193,8 @@ await test('ayaktan çıkış, kararın geri alınması ve açık yatışta kara
 
 await test('hedef süre yalnız kurum ayarından gelir; ayar yöneticinindir; denetim yazılamazsa hiçbir kayıt kalmaz', async () => {
   assert.equal(row('SELECT count(*) n FROM process_chains WHERE step_kind IS NOT NULL AND sla_due_at IS NOT NULL').n, 0, 'ayar yokken süre üretilmez');
+  const kpi = (await (await intake.GET(new Request(`${ORIGIN}/api/intake`, { headers: { 'oai-authenticated-user-email': at('ops') } }))).json()).kpis;
+  assert.deepEqual([kpi.slaCompliancePct, kpi.measuredCount], [null, 0], 'hedefi olmayan adım uyum yüzdesine katılmaz');
   assert.equal((await post('hemsire', { action: 'setting', stepKind: 'poliklinik', targetMinutes: 30 })).s, 403);
   assert.equal((await post('ops', { action: 'setting', stepKind: 'poliklinik', targetMinutes: 30 })).s, 200);
   const x = (await open('HST-SIM-004')).d.result.reference, c = step(x, 'poliklinik');

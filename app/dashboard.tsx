@@ -446,7 +446,7 @@ const viewPaths: Record<View, string> = {
   audit: "/audit",
 };
 const titles: Record<View, string> = {
-  dashboard: "Operasyon",
+  dashboard: "Komuta merkezi",
   mywork: "İşlerim",
   myunit: "Birimim",
   routing: "Birimler ve Yönlendirme",
@@ -1124,7 +1124,7 @@ export default function Dashboard({
         </label>
       ) : null}>
       <main className="content">
-        <div className="cs-page-head">
+        <div className={["mywork", "myunit"].includes(initialView) ? "sr-only" : "cs-page-head"}>
           <h1>{titles[initialView]}</h1>
           <p>
             {snapshot.identity.canSeeAllUnits ? "Tüm hastane operasyon kapsamı" : `${snapshot.identity.unitCodes.length} yetkili birim`}{" "}

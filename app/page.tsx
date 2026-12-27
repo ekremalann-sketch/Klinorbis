@@ -50,7 +50,7 @@ function OperationsView(){
   return <div className="command-preview" aria-label="Operasyon ekranı görünümü (kurgusal kayıtlar)">
     <div className="preview-head"><span>OPERASYON MERKEZİ</span><b>BUGÜN</b></div>
     <div className="preview-metrics"><article><small>Açık işler</small><strong>28</strong><em>4 gecikmede</em></article><article><small>Hazır yatak</small><strong>17</strong><em>3 temizlikte</em></article><article><small>Açık kod</small><strong>0</strong><em>Son 24 saat: 2</em></article></div>
-    <div className="preview-body" style={{gridTemplateColumns:"1fr"}}><div className="preview-flow" style={{width:"100%"}}>{rows.map(([a,b,c])=><span key={a}><b>{a}</b> · {b} · {c}</span>)}</div></div>
+    <div className="preview-body preview-single"><div className="preview-flow">{rows.map(([a,b,c])=><span key={a}><b>{a}</b> · {b} · {c}</span>)}</div></div>
     <div className="preview-foot"><span>Her satırın sahibi ve sıradaki adımı belli</span><span>Kurgusal kayıtlar</span></div>
   </div>;
 }

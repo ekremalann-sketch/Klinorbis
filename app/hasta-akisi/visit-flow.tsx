@@ -65,7 +65,7 @@ export default function VisitFlow() {
       <button type="button" aria-pressed={view === "kapali"} onClick={() => setView("kapali")}>Kapananlar</button>
       {data?.actor.canSettings && <button type="button" aria-pressed={view === "ayarlar"} onClick={() => setView("ayarlar")}>Kurum ayarları</button>}
     </div>
-    {!data ? <StateBox live={live}>{null}</StateBox> : view === "ayarlar" ? <Settings data={data} save={send} /> : <div className="fl-cols">
+    {!data ? <StateBox live={live}>{null}</StateBox> : view === "ayarlar" ? <Settings data={data} save={send} /> : <div className={`fl-cols${selected ? " fl-cols-open" : ""}`}>
       <section className="fl-panel" aria-label={view === "adimlar" ? "Bekleyen adımlar" : "Ziyaretler"}>
         {view === "adimlar" ? <>
           <h2>Biriminizde bekleyen ve süren adımlar</h2>

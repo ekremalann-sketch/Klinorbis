@@ -177,6 +177,7 @@ function HandoffPanel({ data, unitName, busy, run }: { data: ShiftData; unitName
 
 function StaffAdmin({ data, busy, run, unitName }: { data: StaffData; busy: boolean; run: (u: string, b: unknown, d: string) => Promise<boolean>; unitName: (c: string) => string }) {
   const empty = { email: "", displayLabel: "", systemRole: "call_agent" as RoleKey, units: [] as string[], jobRole: "" };
+  const [unitQuery, setUnitQuery] = useState("");
   const [form, setForm] = useState(empty);
   const [confirming, setConfirming] = useState("");
   const needsUnit = UNIT_ROLES.includes(form.systemRole);
@@ -215,7 +216,9 @@ function StaffAdmin({ data, busy, run, unitName }: { data: StaffData; busy: bool
         )}
         {needsUnit && (
           <fieldset className="sm-wide sm-units"><legend>Birimler<Req /></legend>
-            {data.units.map((u) => <label key={u.code} className="sm-check"><input type="checkbox" checked={form.units.includes(u.code)} onChange={() => toggle(u.code)} />{u.name}</label>)}
+            <input type="search" aria-label="Birim ara" placeholder="Birim adı veya kodu yazın" value={unitQuery} onChange={(e) => setUnitQuery(e.target.value)} />
+            {!form.units.length && !unitQuery.trim() && <p className="sm-hint">Birim eklemek için adını yazın; seçilen birimler burada kalır.</p>}
+            {data.units.filter((u) => form.units.includes(u.code) || (!!unitQuery.trim() && `${u.name} ${u.code}`.toLocaleLowerCase("tr").includes(unitQuery.trim().toLocaleLowerCase("tr")))).map((u) => <label key={u.code} className="sm-check"><input type="checkbox" checked={form.units.includes(u.code)} onChange={() => toggle(u.code)} />{u.name}</label>)}
           </fieldset>
         )}
         <div className="sm-wide sm-actions">

@@ -302,8 +302,34 @@
   min-width: 0;
 }
 
+.fl-embedded {
+  padding: 0;
+  margin: 20px auto;
+}
+
+.fl .wk-link {
+  justify-self: start;
+  min-height: 44px;
+  padding: 0;
+  text-align: left;
+}
+
+@media (max-width: 1099px) {
+  .fl-cols-open #fl-detail {
+    order: -1;
+  }
+}
+
+.fl summary {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  cursor: pointer;
+}
+
 .fl-report {
   display: grid;
+  align-items: start;
   gap: 14px;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
 }

@@ -10,7 +10,7 @@ const show = (r: ReportRow) => (r.value === null ? "Veri yok" : r.unit === "adet
 /** Gerçek işlem kayıtlarından operasyon raporu: hasta akışı, yatak dönüşü, SKS, renkli kod ve geciken işler. */
 export function OperationsReport() {
   const [days, setDays] = useState(7), live = useLive<Report>(`/api/operations-report?gun=${days}`, 60_000), data = live.data;
-  return <section className="fl" style={{ padding: 0, margin: "20px auto" }} aria-labelledby="ops-report">
+  return <section className="fl fl-embedded" aria-labelledby="ops-report">
     <div className="fl-head"><div><h2 id="ops-report">Operasyon raporu</h2><p className="fl-muted">{data ? `${data.scope} · son ${data.days} gün` : "İşlem kayıtlarından hesaplanır."}</p></div>
       <div className="fl-tabs" role="group" aria-label="Dönem">{[[1, "Bugün"], [7, "7 gün"], [30, "30 gün"]].map(([n, label]) => <button key={n} type="button" aria-pressed={days === n} onClick={() => setDays(Number(n))}>{label}</button>)}</div></div>
     <StaleBanner live={live} />

@@ -223,7 +223,7 @@ export default function SksPanel() {
     >
       <div className="sks-shell">
         <main className="sks-main">
-        <h1 style={{ fontSize: "1.35rem", margin: "0 0 10px" }}>SKS ve Kalite Yönetimi</h1>
+        <h1 className="sks-title">SKS ve Kalite Yönetimi</h1>
         {feedback && (
           <div className={`sks-alert ${feedback.kind}`} role="status">
             {feedback.text}
@@ -432,7 +432,7 @@ export default function SksPanel() {
                     <option value="depo">Geçici atık deposu</option>
                   </select>
                 </label>
-                {wPlace === "depo" && <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: "0.84rem" }}>
+                {wPlace === "depo" && <label className="sks-inline">
                   <input type="checkbox" checked={wCapacity} onChange={(e) => setWCapacity(e.target.checked)} />
                   Depo kapasitesi uygun
                 </label>}
@@ -529,7 +529,7 @@ export default function SksPanel() {
                   Sürüm
                   <input required value={dVersion} onChange={(e) => setDVersion(e.target.value)} />
                 </label>
-                <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: "0.84rem" }}>
+                <label className="sks-inline">
                   <input type="checkbox" checked={dSubmitNow} onChange={(e) => setDSubmitNow(e.target.checked)} />
                   Doğrudan onaya gönder
                 </label>

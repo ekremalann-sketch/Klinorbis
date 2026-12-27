@@ -70,7 +70,7 @@ export type FlowEfficiencyKpis = {
 };
 
 type HopInput = Pick<ChainHopDTO, "action" | "fromUnitCode" | "fromUnitName" | "toUnitCode" | "toUnitName" | "durationSec" | "createdAt">;
-type ChainInput = Pick<ProcessChainDTO, "status" | "slaBreached" | "currentUnitCode" | "currentUnitName" | "createdAt" | "updatedAt"> & { hops: HopInput[] };
+type ChainInput = Pick<ProcessChainDTO, "status" | "slaBreached" | "currentUnitCode" | "currentUnitName" | "createdAt" | "updatedAt"> & { slaDueAt?: number | null; hops: HopInput[] };
 
 const round1 = (value: number) => Math.round(value * 10) / 10;
 const averageMinutes = (seconds: number[]) => (seconds.length ? round1(seconds.reduce((sum, s) => sum + s, 0) / seconds.length / 60) : null);
@@ -83,7 +83,8 @@ export function computeFlowEfficiencyKpis(chains: readonly ChainInput[], nowMs =
   for (const chain of chains) {
     const isClosed = chain.status === "tamamlandi" || chain.status === "reddedildi";
     if (chain.status === "tamamlandi") completedCount++;
-    if (isClosed) { closed++; if (chain.slaBreached) closedLate++; }
+    // Hedef süresi tanımlı olmayan iş (null) uyum hesabına girmez; "uygun" sayılmaz.
+    if (isClosed) { if (chain.slaDueAt !== null) closed++; if (chain.slaBreached) closedLate++; }
     else { unit(chain.currentUnitCode, chain.currentUnitName).open++; if (chain.slaBreached) overdueOpen++; }
     for (const hop of chain.hops) {
       if (hop.action === "alindi" || !(hop.durationSec >= 0)) continue;

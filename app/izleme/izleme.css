@@ -827,3 +827,8 @@
   cursor: pointer;
   font-weight: 700;
 }
+
+.iz-title {
+  margin: 0 0 10px;
+  font-size: 1.35rem;
+}

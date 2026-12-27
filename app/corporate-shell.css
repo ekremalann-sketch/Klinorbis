@@ -301,6 +301,9 @@
 }
 
 .cs-breadcrumb a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
   color: var(--ui-muted);
   text-decoration: none;
   font-weight: 600;
@@ -669,4 +672,70 @@ button.cs-bell-link {
 
 .cs-bell-push button {
   min-height: 44px;
+}
+
+.cs-content h1 {
+  font-weight: 700;
+}
+
+.cs-content h2,
+.cs-content h3 {
+  font-weight: 650;
+}
+
+.cs-page-head {
+  margin-bottom: 16px;
+}
+
+.cs-page-head h1 {
+  margin: 0;
+  font-size: 1.5rem;
+  line-height: 1.25;
+}
+
+.cs-page-head p {
+  margin: 4px 0 0;
+  color: var(--ui-muted);
+  font-size: 0.86rem;
+}
+
+/* Kenar menüsü 240 px yer tutar: geniş iki sütunlu paneller ancak yeterli yer varsa yan yana durur. */
+@media (max-width: 1500px) {
+  .cs-content .capacity-command-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.cs-content .capacity-command-grid > *,
+.cs-content .content > * {
+  min-width: 0;
+}
+
+@media (max-width: 760px) {
+  .cs-content .audit-table,
+  .cs-content .security-events,
+  .cs-content .flow-board,
+  .cs-content .capacity-matrix {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+}
+
+.cs-content .fl summary::after,
+.cs-content .kd summary::after,
+.cs-content .hc details > summary::after,
+.cs-content .iz-matrix-more > summary::after {
+  content: "▾";
+  margin-left: 6px;
+}
+
+.cs-content .kd input:not([type="checkbox"]) {
+  padding: 0 12px;
+  border: 1px solid rgb(190 205 216);
+  border-radius: 10px;
+  background: var(--ui-paper);
+}
+
+.cs-content .bi h1 {
+  font-size: 1.4rem;
 }

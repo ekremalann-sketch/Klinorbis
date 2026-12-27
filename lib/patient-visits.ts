@@ -117,7 +117,7 @@ async function open(db: Db, actor: RequestActor, w: Work, settings: Settings, vi
   const from = options.from ?? visit.careUnit;
   const title = `${STEP_LABELS[kind]} · ${visit.patientCode}`;
   const part = openStepParts(db, actor, { stepKind: kind, title, fromUnit: from, toUnit, caller: options.type ?? visit.patientCode, location: options.location ?? null, visitReference: visit.reference, priority: options.priority ?? null,
-    targetMinutes: settings.get(kind)?.targetMinutes ?? null, reason: options.reason ?? `${STEP_LABELS[kind]} · ${unitLabelOf(toUnit)} birimine iletildi.` }, now);
+    targetMinutes: settings.get(kind)?.targetMinutes ?? null, reason: options.reason ?? options.location ?? "Birime iletildi." }, now);
   w.statements.push(...part.statements, ...await notice(db, actor, [toUnit], [], visit, `${options.priority === "Acil" ? "Acil · " : ""}Yeni iş: ${STEP_LABELS[kind]}`, `${visit.patientCode} · ${options.location ?? unitLabelOf(from)}`, `flow:${part.reference}:0`, now));
   w.audits.push(part.audit);
   return part.reference;
@@ -527,15 +527,16 @@ async function timeline(visit: Visit, steps: Loaded["steps"]) {
   const rows: { at: number; label: string; action: string; unit: string | null; who: string | null; detail: string | null; tone: "normal" | "ok" | "warn" }[] = [
     { at: ms(visit.openedAt), label: "Kayıt", action: visit.entry === "randevu" ? `Randevulu başvuru (${visit.appointmentRef})` : "Randevusuz başvuru", unit: null, who: maskEmail(visit.openedBy), detail: `Sıra ${visit.queueNo} · ${unitLabelOf(visit.branchUnit)}`, tone: "normal" },
   ];
-  for (const s of steps) for (const h of s.hops) rows.push({ at: ms(h.createdAt), label: STEP_LABELS[s.chain.stepKind as StepKind] ?? s.chain.title, action: HOP_TEXT[h.action] ?? h.action, unit: h.toUnitCode ? unitLabelOf(h.toUnitCode) : null, who: h.givenBy ? maskEmail(h.givenBy) : null, detail: h.reason, tone: h.action === "tamamlandi" ? "ok" : h.action === "reddedildi" ? "warn" : "normal" });
   if (visit.dischargeDecidedAt) rows.push({ at: ms(visit.dischargeDecidedAt), label: "Taburcu kararı", action: "Hekim kararı kaydedildi", unit: unitLabelOf(visit.careUnit), who: visit.dischargeDecidedBy ? maskEmail(visit.dischargeDecidedBy) : null, detail: null, tone: "normal" });
+  for (const s of steps) for (const h of s.hops) rows.push({ at: ms(h.createdAt), label: STEP_LABELS[s.chain.stepKind as StepKind] ?? s.chain.title, action: HOP_TEXT[h.action] ?? h.action, unit: h.toUnitCode ? unitLabelOf(h.toUnitCode) : null, who: h.givenBy ? maskEmail(h.givenBy) : null, detail: h.reason, tone: h.action === "tamamlandi" ? "ok" : h.action === "reddedildi" ? "warn" : "normal" });
   // Yatak panosundan yapılan birimler arası nakiller aynı ziyarete aittir.
   if (visit.bedId || visit.closedAt) for (const j of (await raw("SELECT id,bed,target,updated_at FROM simops_jobs WHERE tenant=? AND kind='transport' AND status='done' AND patient=? AND created_at>=? AND created_at<=? ORDER BY created_at", FLOW_TENANT, visit.patientCode, ms(visit.openedAt), visit.closedAt ? ms(visit.closedAt) : Date.now()).all<{ id: string; bed: string; target: string; updated_at: number }>()).results)
     rows.push({ at: j.updated_at, label: "Birimler arası nakil", action: "Teslim edildi", unit: unitLabelOf("ULS"), who: null, detail: `${j.bed} → ${j.target} · ${j.id}`, tone: "ok" });
   // Çıkıştan sonra yatağın temizlik ve kontrol adımları aynı çizelgede görünür.
   let cleaning: { id: string; status: string } | null = null;
   if (visit.bedId && visit.closedAt) {
-    cleaning = await raw("SELECT id,status FROM simops_jobs WHERE tenant=? AND bed=? AND kind='cleaning' AND created_at>=? ORDER BY created_at LIMIT 1", FLOW_TENANT, visit.bedId, ms(visit.closedAt) - 60_000).first<{ id: string; status: string }>();
+    // Temizlik işi, bu yatağın çıkıştan önceki son ayrılış olayının açtığı iştir (zamana göre tahmin edilmez).
+    cleaning = await raw("SELECT j.id,j.status FROM simops_jobs j WHERE j.tenant=? AND j.id=(SELECT m.task FROM simops_messages m WHERE m.tenant=j.tenant AND m.bed=? AND m.kind='departure.confirmed' AND m.status='processed' AND m.received_at<=? ORDER BY m.received_at DESC LIMIT 1)", FLOW_TENANT, visit.bedId, ms(visit.closedAt)).first<{ id: string; status: string }>();
     if (cleaning) {
       const text: Record<string, string> = { "job.accept": "Kabul edildi", "job.assign": "Personele atandı", "job.start": "Temizlik başladı", "job.complete": "Temizlik bitti, kontrol bekliyor", "job.rework": "Tekrar temizlik istendi", "job.inspect": "Kontrol edildi, yatak hazır" };
       rows.push({ at: ms(visit.closedAt), label: "Yatak temizliği", action: "Temizlik işi açıldı", unit: unitLabelOf("CTM"), who: null, detail: `${visit.bedId} · ${cleaning.id}`, tone: "normal" });
