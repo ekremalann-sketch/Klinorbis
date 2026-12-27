@@ -3,7 +3,7 @@
 import { and, eq, inArray, notInArray, sql } from "drizzle-orm";
 import type { getDb } from "../db";
 import { operationalTasks, staffAccounts, unitMemberships } from "../db/schema";
-import { demoEnabled } from "./automation-policy";
+import { visibleTask } from "./training-filter";
 import { findUnit, HOSPITAL_UNITS } from "./hospital-units";
 import { myWorkDecorate, shiftAvailability } from "./my-work";
 import { SecurityError, type RequestActor } from "./security";
@@ -18,7 +18,7 @@ export async function myUnit(db: Db, actor: RequestActor, unitCode?: string, now
   if (!selected) return { units: [], selected: null, groups: null, people: [] };
   if (actor.role !== "operations_manager" && !actor.unitCodes.includes(selected)) throw new SecurityError(403, "Bu birimin sorumlusu değilsiniz.", "UNIT_ACCESS_DENIED");
   const rows = await db.select().from(operationalTasks).where(and(eq(operationalTasks.unitCode, selected), notInArray(operationalTasks.status, ["completed", "cancelled", "scheduled"]),
-    demoEnabled() ? undefined : sql`${operationalTasks.sourceType} not like 'pilot_%'`)).limit(400);
+    visibleTask())).limit(400);
   const tasks = await myWorkDecorate(db, actor, rows, now);
   const work = tasks.filter((t) => t.status !== "completed");
   const groups = {

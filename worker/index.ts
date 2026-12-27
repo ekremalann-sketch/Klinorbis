@@ -12,6 +12,8 @@ interface Env {
   KLINORBIS_LOG_SALT?: string;
   KLINORBIS_AUDIT_HMAC_KEY?: string;
   KLINORBIS_DEMO_ENABLED?: string;
+  /** Yalnız ayrı eğitim veritabanında "1" yapılır; kurum veritabanında tanımlanmaz. */
+  KLINORBIS_DEMO_DATABASE?: string;
   KLINORBIS_OWNER_EMAIL?: string;
   KLINORBIS_OWNER_ACCOUNT_USER_ID?: string;
   KLINORBIS_WEBHOOK_SECRET?: string;
@@ -97,6 +99,7 @@ function setRuntime(env: Env) {
     vapidSubject: env.KLINORBIS_VAPID_SUBJECT,
   };
   (globalThis as typeof globalThis & { __KLINORBIS_DEMO_ENABLED?: string }).__KLINORBIS_DEMO_ENABLED = env.KLINORBIS_DEMO_ENABLED;
+  (globalThis as typeof globalThis & { __KLINORBIS_DEMO_DATABASE?: string }).__KLINORBIS_DEMO_DATABASE = env.KLINORBIS_DEMO_DATABASE;
 }
 
 async function withSecurityHeaders(response: Response, request: Request) {

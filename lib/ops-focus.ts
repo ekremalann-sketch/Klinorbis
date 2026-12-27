@@ -5,6 +5,7 @@ import { and, eq, inArray, isNull, lt, notInArray, or, sql } from "drizzle-orm";
 import type { getDb } from "../db";
 import { capacitySnapshots, operationalTasks, playbookRuns, playbookSteps } from "../db/schema";
 import { demoEnabled } from "./automation-policy";
+import { visibleTask } from "./training-filter";
 import { findUnit } from "./hospital-units";
 import { fallbackTitle } from "./my-work";
 import { playbookOf } from "./playbooks";
@@ -16,7 +17,7 @@ const MIN = 60_000;
 
 export async function opsFocus(db: Db, actor: RequestActor, now = new Date()) {
   if (actor.role !== "operations_manager") throw new SecurityError(403, "Operasyon ekranını operasyon yöneticisi kullanır.", "OPERATIONS_MANAGER_REQUIRED");
-  const pilot = demoEnabled() ? undefined : sql`${operationalTasks.sourceType} not like 'pilot_%'`;
+  const pilot = visibleTask();
   const risky = await db.select().from(operationalTasks).where(and(inArray(operationalTasks.status, OPEN), pilot,
     or(eq(operationalTasks.escalationLevel, 2), and(isNull(operationalTasks.assignedUser), lt(operationalTasks.dueAt, now)), sql`${operationalTasks.blockedReason} is not null`, sql`${operationalTasks.helpRequestedAt} is not null`)))
     .limit(200);

@@ -106,7 +106,8 @@ test("süreç izleme zinciri tam yaşam döngüsü: create → accept → SoD ap
     const ref = created.chain.reference;
     assert.match(ref, /^ZNC-/);
     assert.equal(created.chain.currentUnitCode, "TKH");
-    assert.equal(created.chain.intakeActor, "cagri@klinorbis.test");
+    assert.equal("intakeActor" in created.chain, false, "yanıtta tam e-posta bulunmaz");
+    assert.equal(created.chain.openedByMe, true);
     assert.match(created.chain.title, /\[PHONE_MASKED\]/);
     assert.equal(created.chain.hops.length, 2);
     assert.equal(created.chain.hops[0].action, "alindi");
@@ -160,7 +161,7 @@ test("süreç izleme zinciri tam yaşam döngüsü: create → accept → SoD ap
     assert.equal(transferRes.status, 200);
     const transferred = await transferRes.json();
     assert.equal(transferred.chain.currentUnitCode, "BMD");
-    assert.equal(transferred.chain.currentOwner, null);
+    assert.equal(transferred.chain.currentOwnerLabel, null);
 
     // 6. Gerekçesiz ret 400 döner; gerekçeli ret + önceki birime iade çalışır.
     const badReject = await intakeRoute.POST(
@@ -202,10 +203,16 @@ test("süreç izleme zinciri tam yaşam döngüsü: create → accept → SoD ap
       browserJson("/api/intake", { action: "complete", reference: ref, reason: "Kapı motoru yenilendi ve test edildi." }, "teknik.mudur@klinorbis.test"),
     );
     assert.equal(doneRes.status, 200);
-    const doneData = await doneRes.json();
+    // İş bitti demek kaydı kapatmaz: bağımsız onay beklenir.
+    assert.equal((await doneRes.json()).chain.status, "onay_bekliyor");
+    const workerApprove = await intakeRoute.POST(browserJson("/api/intake", { action: "approve", reference: ref }, "teknik.gorevli@klinorbis.test"));
+    assert.equal(workerApprove.status, 403, "işte daha önce çalışan kişi, aktarımdan sonra da onaylayamaz");
+    const closeRes = await intakeRoute.POST(browserJson("/api/intake", { action: "approve", reference: ref }, "ops@klinorbis.test"));
+    assert.equal(closeRes.status, 200);
+    const doneData = await closeRes.json();
     assert.equal(doneData.chain.status, "tamamlandi");
     assert.ok(doneData.chain.closedAt);
-    assert.equal(doneData.chain.hops.length, 8);
+    assert.equal(doneData.chain.hops.length, 9);
 
     // 8. HMAC denetim izi zincir bütünlüğü doğrulaması.
     const audits = sqlite.prepare("SELECT id, previous_hash, current_hash FROM audit_logs ORDER BY id ASC").all();
@@ -268,7 +275,7 @@ test("SKS modülü: 48s/168s tıbbi atık sayacı, periyodik kontrol & doküman 
     const coldWaste = await sksRoute.POST(
       browserJson(
         "/api/sks",
-        { action: "create-waste", unitCode: "TKH", bagTag: "TA-COLD-01", weightKg: 14.5, storageTempC: 3.5 },
+        { action: "create-waste", unitCode: "TKH", bagTag: "TA-COLD-01", weightKg: 14.5, storageTempC: 3.5, storagePlace: "depo", capacityOk: true },
         "teknik.gorevli@klinorbis.test",
       ),
     );
@@ -362,10 +369,10 @@ test("flow-analytics: 4 klinik dışı otomasyon zinciri ve canlı verimlilik KP
   // Boş veri seti güvenli varsayılanları döner.
   const emptyKpis = flowAnalytics.computeFlowEfficiencyKpis([]);
   assert.equal(emptyKpis.totalChains, 0);
-  assert.equal(emptyKpis.slaCompliancePct, 100);
+  assert.equal(emptyKpis.slaCompliancePct, null, "veri yokken uyum yüzdesi üretilmez");
   assert.equal(emptyKpis.avgAcceptMinutes, null);
   assert.equal(emptyKpis.avgHopWaitMinutes, null);
-  assert.equal(emptyKpis.activeEscalations, 0);
+  assert.equal(emptyKpis.overdueOpen, 0);
   assert.equal(emptyKpis.completedCount, 0);
   assert.equal(emptyKpis.bottleneckUnit, null);
 
@@ -401,18 +408,18 @@ test("flow-analytics: 4 klinik dışı otomasyon zinciri ve canlı verimlilik KP
     },
   ];
 
-  const kpis = flowAnalytics.computeFlowEfficiencyKpis(sampleChains);
+  const kpis = flowAnalytics.computeFlowEfficiencyKpis(sampleChains, now);
   assert.equal(kpis.totalChains, 2);
   assert.equal(kpis.completedCount, 1);
-  assert.equal(kpis.activeEscalations, 1);
+  assert.equal(kpis.overdueOpen, 1);
   assert.equal(kpis.slaCompliancePct, 50);
   // Kabul süreleri: 360sn (6 dk) ve 1200sn (20 dk) => ortalama 13 dk
   assert.equal(kpis.avgAcceptMinutes, 13);
   // Adım süreleri: 120, 360, 600, 180, 1200 => toplam 2460sn / 5 = 492sn = 8.2 dk
   assert.equal(kpis.avgHopWaitMinutes, 8.2);
-  // Darboğaz birim BMD: (180 + 1200) / 2 = 690sn = 11.5 dk > TKH (360sn = 6 dk)
+  // BMD: kabul 1200 sn + son adımdan beri süren 4020 sn = 5220 / 2 = 43,5 dk. Yönlendirme süreleri CAG'ındır.
   assert.equal(kpis.bottleneckUnit?.unitCode, "BMD");
-  assert.equal(kpis.bottleneckUnit?.avgWaitMinutes, 11.5);
+  assert.equal(kpis.bottleneckUnit?.avgWaitMinutes, 43.5);
   assert.equal(kpis.bottleneckUnit?.openCount, 1);
 });
 

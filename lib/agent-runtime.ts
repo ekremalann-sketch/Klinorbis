@@ -15,6 +15,7 @@ import { advancePilotAutomation } from "./pilot-automation";
 import { runWorkflowCycle } from "./workflow-engine";
 import { runAiMonitor } from "./ai-monitor";
 import { openDuePlanJobs } from "./assets";
+import { runOpsReminders } from "./ops-reminders";
 
 type Db = ReturnType<typeof getDb>;
 
@@ -49,7 +50,9 @@ export async function runAutomationAgent(db: Db, workerId = "scheduled-worker") 
     await openDuePlanJobs().catch((error) => console.error("[varlik-plan]", String(error)));
     // Hedef süresi geçen işler: önce birim sorumlusuna, 30 dk sonra operasyon yöneticisine bildirim.
     const escalation = await escalateOverdueTasks(db, new Date()).catch(() => ({ checked: 0, escalated: 0, paused: false, failed: true }));
-    await escalateCoordJobs(db).catch(() => undefined);
+    await escalateCoordJobs(db).catch((error) => console.error("[koordinasyon-gecikme]", String(error)));
+    // Süreç zinciri hedefleri, yatış sayaçları, atık depo süresi, kontrol ve DÖF vadeleri.
+    await runOpsReminders(db).catch((error) => console.error("[sure-hatirlatma]", String(error)));
     // Pazartesi sabahı: operasyon yöneticilerine haftalık rapor hatırlatması (haftada bir; dedupe anahtarı).
     const weeklyKey = weeklyNoticeKey();
     if (weeklyKey) {

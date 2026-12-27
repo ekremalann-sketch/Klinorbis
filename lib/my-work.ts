@@ -6,7 +6,7 @@ import { and, desc, eq, inArray, isNull, notInArray, or, sql } from "drizzle-orm
 import type { getDb } from "../db";
 import { faultReports, operationalTasks, playbookRuns, playbookSteps, staffAccounts, staffShifts, taskHandoffs, unitMemberships } from "../db/schema";
 import { auditStatements } from "./audit";
-import { demoEnabled } from "./automation-policy";
+import { visibleTask } from "./training-filter";
 import { findUnit } from "./hospital-units";
 import { notificationStatements, unitRecipients } from "./notifications";
 import { completeStep } from "./playbook-store";
@@ -87,7 +87,7 @@ async function decorate(db: Db, actor: RequestActor, rows: TaskRow[], now: Date)
   });
 }
 
-const notPilot = () => (demoEnabled() ? undefined : sql`${operationalTasks.sourceType} not like 'pilot_%'`);
+const notPilot = () => visibleTask();
 
 export async function myWork(db: Db, actor: RequestActor, now = new Date()) {
   const units = actor.unitCodes;

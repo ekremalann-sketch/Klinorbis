@@ -4,9 +4,10 @@ import {
   approveChain,
   completeChain,
   createChain,
-  listChains,
   loadRoutingOverrides,
+  pageOf,
   rejectChain,
+  reworkChain,
   transferChain,
 } from "../../../lib/chain-tracker";
 import { INTAKE_CHANNELS, isIntakeChannel, suggestNonClinicalRoute } from "../../../lib/guided-intake";
@@ -21,16 +22,20 @@ import {
   securityResponse,
 } from "../../../lib/security";
 import { REQUEST_TYPES } from "../../../lib/unit-directory";
+import { workFeed, workFeedKpis } from "../../../lib/work-feed";
 
 export async function GET(request: Request) {
   try {
     const actor = await requireActor(request);
+    await enforceRateLimit(request, actor, "intake.read", 240, 60);
     const db = getDb();
     const url = new URL(request.url);
     const status = url.searchParams.get("status");
     const channel = url.searchParams.get("channel");
     const unitCode = url.searchParams.get("unitCode");
-    const chains = await listChains(db, actor, { status, channel, unitCode });
+    const reference = url.searchParams.get("kayit");
+    const { page, pageSize } = pageOf(url.searchParams.get("page") ?? 1, url.searchParams.get("pageSize") ?? undefined);
+    const [feed, kpis] = await Promise.all([workFeed(db, actor, { status, channel, unitCode, reference }, page, pageSize), workFeedKpis(db, actor)]);
 
     return Response.json({
       actor: {
@@ -51,7 +56,11 @@ export async function GET(request: Request) {
         hint: t.hint,
       })),
       units: HOSPITAL_UNITS.map((u) => ({ code: u.code, name: u.name, kind: u.kind })),
-      chains,
+      chains: feed.items,
+      total: feed.total,
+      page,
+      pageSize,
+      kpis,
       generatedAt: Date.now(),
     });
   } catch (error) {
@@ -131,6 +140,9 @@ export async function POST(request: Request) {
         reason: body.reason,
       });
       return Response.json({ chain });
+    }
+    if (action === "rework") {
+      return Response.json({ chain: await reworkChain(db, actor, reference, { reason: body.reason }) });
     }
     if (action === "complete") {
       const chain = await completeChain(db, actor, reference, {

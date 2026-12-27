@@ -25,8 +25,9 @@ test("onay kararı rol ile sınırlı ve eşzamanlı ikinci karar 409 döner", a
   const route = await read("app/api/approvals/route.ts");
   assert.match(route, /APPROVAL_DECIDER_ROLES = new Set<SystemRole>\(\["operations_manager", "unit_manager", "clinician"\]\)/);
   assert.match(route, /!APPROVAL_DECIDER_ROLES\.has\(actor\.role\)/);
-  assert.match(route, /and\(eq\(approvals\.reference, approval\.reference\), eq\(approvals\.status, "pending"\)\)/);
-  assert.match(route, /if \(!claimed\.length\)/);
+  // Karar, onay hâlâ bekliyor ve hâlâ aynı birimdeyse yazılır; çakışma tek yerde 409'a çevrilir.
+  assert.match(route, /requireRow\(db, sql`SELECT 1 FROM approvals WHERE reference=\$\{approval\.reference\} AND status='pending' AND unit_code=/);
+  assert.match(route, /if \(isStateConflict\(error\)\) throw new SecurityError\(409/);
   // Rol kontrolü yazmadan önce, birim kontrolünden sonra yapılmalı.
   const unitCheck = route.indexOf("requireUnitAccess(actor, approval.unitCode)");
   const roleCheck = route.indexOf("APPROVAL_DECIDER_ROLES.has");

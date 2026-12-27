@@ -1,4 +1,4 @@
-import { demoEnabled } from "./automation-policy";
+import { demoEnabled, demoWritesAllowed } from "./automation-policy";
 import { and, eq } from "drizzle-orm";
 import type { getDb } from "../db";
 import {
@@ -243,7 +243,7 @@ const BASELINE_CASES = [
 ] as const;
 
 export async function ensurePilotBaseline(db: Db) {
-  if (!demoEnabled()) return;
+  if (!demoWritesAllowed()) return;
   const now = Date.now();
   for (const [index, item] of BASELINE_CASES.entries()) {
     const unit = findUnit(item.unitCode);
@@ -313,7 +313,7 @@ export async function advancePilotAutomation(db: Db, at = new Date()): Promise<P
   const callReference = `CAG-${suffix}`;
   const ticketReference = `TLP-${suffix}`;
 
-  if (!demoEnabled()) return { ...currentPilotHeartbeat(at), enabled: false };
+  if (!demoWritesAllowed()) return { ...currentPilotHeartbeat(at), enabled: false };
   for (let index = 0; index <= step; index += 1) {
     await applyStep(db, scenario, {
       index,
@@ -369,7 +369,7 @@ async function applyStep(
   scenario: PilotScenario,
   state: { index: number; runReference: string; callReference: string; ticketReference: string; stepAt: Date },
 ) {
-  if (!demoEnabled()) return;
+  if (!demoWritesAllowed()) return;
   const eventId = `${state.runReference}:step:${state.index}`;
   const claimed = await db.insert(integrationEvents).values({
     eventId,
@@ -395,7 +395,7 @@ async function executeStep(
   scenario: PilotScenario,
   state: { index: number; runReference: string; callReference: string; ticketReference: string; stepAt: Date },
 ) {
-  if (!demoEnabled()) return;
+  if (!demoWritesAllowed()) return;
   const unit = findUnit(scenario.unitCode);
   const callTaskReference = `TSK-${state.callReference}`;
   const ticketTaskReference = `TSK-${state.ticketReference}`;

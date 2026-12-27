@@ -1,4 +1,4 @@
-import { demoEnabled } from "./automation-policy";
+import { demoEnabled, demoWritesAllowed } from "./automation-policy";
 import { and, asc, eq, sql } from "drizzle-orm";
 import type { getDb } from "../db";
 import {
@@ -128,7 +128,7 @@ export type ControlTowerHeartbeat = {
 };
 
 export async function ensureControlTowerBaseline(db: Db, at = new Date()) {
-  if (!demoEnabled()) return;
+  if (!demoWritesAllowed()) return;
   const seedState = globalThis as typeof globalThis & { __KLINORBIS_CONTROL_TOWER_SEEDED?: boolean };
   if (seedState.__KLINORBIS_CONTROL_TOWER_SEEDED) return;
   // Eski sürümlerde gerçek kurumu andıran kampüs adları vardı; kurgusal adlarla güncellenir.
@@ -200,7 +200,7 @@ export async function ensureControlTowerBaseline(db: Db, at = new Date()) {
 }
 
 export async function advanceControlTower(db: Db, at = new Date()): Promise<ControlTowerHeartbeat> {
-  if (!demoEnabled()) return { ...currentControlTowerHeartbeat(at), enabled: false };
+  if (!demoWritesAllowed()) return { ...currentControlTowerHeartbeat(at), enabled: false };
   await ensureControlTowerBaseline(db, at);
   const cycle = Math.floor(at.getTime() / CYCLE_MS);
   const cycleStartedAt = cycle * CYCLE_MS;

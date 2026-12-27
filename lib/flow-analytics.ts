@@ -1,97 +1,53 @@
 // Klinik dışı operasyonel otomasyon bağlantı matrisi ve verimlilik KPI hesaplamaları.
 // Yalnız süreç zamanlaması, birim aktarım süreleri ve hedef süre (SLA) uyumu ölçülür; klinik karar üretilmez.
+import { COORD_RULES } from "./coord-rules";
 import type { ChainHopDTO, ProcessChainDTO } from "./chain-tracker";
 
-export type AutomationChainStep = {
-  label: string;
-  unitCode: string;
-  slaLabel: string;
-  slaMinutes: number;
-  targetPath?: string;
-};
-
+export type AutomationChainStep = { label: string; unitCode: string; targetLabel: string; targetPath: string; automatic: boolean };
 export type OperationalAutomationChain = {
-  id: string;
-  code: string;
-  title: string;
-  trigger: string;
-  triggerPath: string;
-  steps: readonly AutomationChainStep[];
-  nextAutoLinkLabel: string;
-  nextAutoLinkPath: string;
-  escalationTarget: string;
-  totalSlaLabel: string;
-  clinicalDecision: false;
+  id: string; code: string; title: string; trigger: string; triggerPath: string; steps: readonly AutomationChainStep[];
+  nextAutoLinkLabel: string; nextAutoLinkPath: string; escalationTarget: string; totalSlaLabel: string; clinicalDecision: false;
 };
 
+const clean = COORD_RULES.cleaning;
+/** Çalışan zincirlerin gerçek kuralları: süreler lib/coord-rules, lib/sks-operations ve birim kataloğundan gelir.
+ *  "automatic" adım, önceki adım bitince sistem tarafından kendiliğinden açılır; diğerleri görevlinin işlemidir. */
 export const OPERATIONAL_AUTOMATION_CHAINS: readonly OperationalAutomationChain[] = [
   {
-    id: "yatak-donus",
-    code: "OTO-01",
-    title: "Yatak Dönüş & Bağımsız Kontrol Zinciri",
-    trigger: "Taburcu / Oda Boşalma",
-    triggerPath: "/yatak",
+    id: "yatak-donus", code: "OTO-01", title: "Yatak dönüşü", trigger: "Hasta yataktan ayrıldı", triggerPath: "/yatak",
     steps: [
-      { label: "Temizlik", unitCode: "CTM", slaLabel: "20 dk", slaMinutes: 20, targetPath: "/yatak" },
-      { label: "Bağımsız Kontrol", unitCode: "YTK", slaLabel: "10 dk", slaMinutes: 10, targetPath: "/yatak" },
-      { label: "Yatak Hazır", unitCode: "YTK", slaLabel: "Anlık", slaMinutes: 0, targetPath: "/yatak" },
+      { label: "Temizlik işi kendiliğinden açılır", unitCode: "CTM", targetLabel: `kabul ${clean.acceptMin} dk · bitirme ${clean.doneMin} dk`, targetPath: "/temizlik", automatic: true },
+      { label: "Temizliği yapmayan yetkili kontrol eder", unitCode: "CTM", targetLabel: `kontrol ${clean.checkMin} dk`, targetPath: "/temizlik", automatic: false },
+      { label: "Yatak, HBYS ve engel denetiminden sonra hazır görünür", unitCode: "YTK", targetLabel: "kontrol sonrası", targetPath: "/yatak", automatic: true },
     ],
-    nextAutoLinkLabel: "Yatak & Temizlik Panosu",
-    nextAutoLinkPath: "/yatak",
-    escalationTarget: "Nöbetçi Süpervizör",
-    totalSlaLabel: "30 dk toplam dönüş",
-    clinicalDecision: false,
+    nextAutoLinkLabel: "Yatak panosu", nextAutoLinkPath: "/yatak", escalationTarget: "Birim sorumlusu, sonra operasyon yöneticisi", totalSlaLabel: `hedef ${clean.acceptMin + clean.doneMin + clean.checkMin} dk`, clinicalDecision: false,
   },
   {
-    id: "cihaz-ariza",
-    code: "OTO-02",
-    title: "Cihaz Arıza, Onarım & Kalibrasyon Zinciri",
-    trigger: "Cihaz Arıza (/varliklar)",
-    triggerPath: "/varliklar",
+    id: "cihaz-ariza", code: "OTO-02", title: "Cihaz arızası", trigger: "Cihaz arızası bildirildi", triggerPath: "/varliklar",
     steps: [
-      { label: "Biyomedikal Kabul", unitCode: "BMD", slaLabel: "15 dk", slaMinutes: 15, targetPath: "/varliklar" },
-      { label: "Onarım / Yedek", unitCode: "BMD", slaLabel: "240 dk", slaMinutes: 240, targetPath: "/varliklar" },
-      { label: "Kalibrasyon (/sks-kalite)", unitCode: "KLT", slaLabel: "SKS Kayıt", slaMinutes: 60, targetPath: "/sks-kalite" },
+      { label: "Biyomedikal iş akışı kendiliğinden açılır", unitCode: "BMD", targetLabel: "iş akışındaki süre", targetPath: "/varliklar", automatic: true },
+      { label: "Onarım ya da yedek cihaz", unitCode: "BMD", targetLabel: "iş akışındaki süre", targetPath: "/varliklar", automatic: false },
+      { label: "Bildiren kişi “giderildi” der", unitCode: "BMD", targetLabel: "bildirenin onayı", targetPath: "/islerim", automatic: false },
     ],
-    nextAutoLinkLabel: "Varlık & Cihaz Yönetimi",
-    nextAutoLinkPath: "/varliklar",
-    escalationTarget: "Teknik Müdür",
-    totalSlaLabel: "15 dk kabul · 240 dk çözüm",
-    clinicalDecision: false,
+    nextAutoLinkLabel: "Varlık ve cihaz", nextAutoLinkPath: "/varliklar", escalationTarget: "Birim sorumlusu, sonra operasyon yöneticisi", totalSlaLabel: "kurum ayarı", clinicalDecision: false,
   },
   {
-    id: "tibbi-atik",
-    code: "OTO-03",
-    title: "Tıbbi Atık Depo Süresi & Teslim Zinciri",
-    trigger: "Tıbbi Atık Kaydı (/sks-kalite)",
-    triggerPath: "/sks-kalite",
+    id: "tibbi-atik", code: "OTO-03", title: "Tıbbi atık depo süresi", trigger: "Atık depoya alındı", triggerPath: "/sks-kalite",
     steps: [
-      { label: "Depo Süresi (%80 eşik: 48s / 168s)", unitCode: "CTM", slaLabel: "48s / 168s", slaMinutes: 2880, targetPath: "/sks-kalite" },
-      { label: "Taşıyıcı Teslim (UATF)", unitCode: "KLT", slaLabel: "Süre öncesi", slaMinutes: 60, targetPath: "/sks-kalite" },
+      { label: "Sürenin %80’inde ve dolduğunda bildirim gider", unitCode: "CEV", targetLabel: "48 sa · soğuk ve uygun depoda 168 sa", targetPath: "/sks-kalite", automatic: true },
+      { label: "Taşıyıcıya belgeyle teslim", unitCode: "CEV", targetLabel: "süre dolmadan", targetPath: "/sks-kalite", automatic: false },
     ],
-    nextAutoLinkLabel: "SKS & Kalite Merkezi",
-    nextAutoLinkPath: "/sks-kalite",
-    escalationTarget: "Kalite & İdari İşler",
-    totalSlaLabel: "48s (>4°C) · 168s (≤4°C)",
-    clinicalDecision: false,
+    nextAutoLinkLabel: "SKS ve kalite", nextAutoLinkPath: "/sks-kalite", escalationTarget: "Atık ve Çevre Yönetimi, sonra operasyon yöneticisi", totalSlaLabel: "48 sa / 168 sa", clinicalDecision: false,
   },
   {
-    id: "renkli-kod",
-    code: "OTO-04",
-    title: "Renkli Kod Varış & Kök Neden Zinciri",
-    trigger: "Renkli Kod (/kodlar)",
-    triggerPath: "/kodlar",
+    id: "renkli-kod", code: "OTO-04", title: "Renkli kod", trigger: "Kod çağrıldı", triggerPath: "/kodlar",
     steps: [
-      { label: "Ekip Varışı", unitCode: "GUV", slaLabel: "2-3 dk", slaMinutes: 3, targetPath: "/kodlar" },
-      { label: "Kapanış & SKS Kök Neden", unitCode: "KLT", slaLabel: "Kayıtlı", slaMinutes: 30, targetPath: "/sks-kalite" },
+      { label: "Ekibe ve yönetime anında bildirim; onay ve varış süresi ölçülür", unitCode: "GVN", targetLabel: "süre hedefi kurum prosedüründe", targetPath: "/kodlar", automatic: true },
+      { label: "Kapanınca Kalite biriminde değerlendirme kaydı açılır", unitCode: "KLT", targetLabel: "kapanışta", targetPath: "/sks-kalite", automatic: true },
     ],
-    nextAutoLinkLabel: "Renkli Kodlar Ekranı",
-    nextAutoLinkPath: "/kodlar",
-    escalationTarget: "Hastane Yönetimi",
-    totalSlaLabel: "2-3 dk varış hedefi",
-    clinicalDecision: false,
+    nextAutoLinkLabel: "Renkli kodlar", nextAutoLinkPath: "/kodlar", escalationTarget: "Operasyon yöneticisi", totalSlaLabel: "kurum prosedürü", clinicalDecision: false,
   },
-] as const;
+];
 
 export type BottleneckUnitInfo = {
   unitCode: string;
@@ -104,144 +60,55 @@ export type FlowEfficiencyKpis = {
   totalChains: number;
   avgAcceptMinutes: number | null;
   avgHopWaitMinutes: number | null;
-  slaCompliancePct: number;
-  activeEscalations: number;
+  /** Süresi belli olan işlerde (kapanan + hedefi aşan açık iş) hedefe uyum. Ölçülecek iş yoksa null: "veri yok". */
+  slaCompliancePct: number | null;
+  measuredCount: number;
+  overdueOpen: number;
+  closedLate: number;
   completedCount: number;
   bottleneckUnit: BottleneckUnitInfo | null;
 };
 
-type ChainInput = Pick<
-  ProcessChainDTO,
-  "status" | "slaBreached" | "currentUnitCode" | "currentUnitName" | "createdAt" | "updatedAt" | "hops"
->;
+type HopInput = Pick<ChainHopDTO, "action" | "fromUnitCode" | "fromUnitName" | "toUnitCode" | "toUnitName" | "durationSec" | "createdAt">;
+type ChainInput = Pick<ProcessChainDTO, "status" | "slaBreached" | "currentUnitCode" | "currentUnitName" | "createdAt" | "updatedAt"> & { hops: HopInput[] };
 
-function round1(value: number): number {
-  return Math.round(value * 10) / 10;
-}
+const round1 = (value: number) => Math.round(value * 10) / 10;
+const averageMinutes = (seconds: number[]) => (seconds.length ? round1(seconds.reduce((sum, s) => sum + s, 0) / seconds.length / 60) : null);
 
-function acceptDurationSeconds(chain: ChainInput): number | null {
-  const hops: ChainHopDTO[] = chain.hops ?? [];
-  const acceptHop = hops.find((h) => h.action === "kabul_edildi");
-  if (!acceptHop) return null;
-  if (typeof acceptHop.durationSec === "number" && acceptHop.durationSec >= 0) {
-    return acceptHop.durationSec;
-  }
-  const routeHop = hops.find((h) => h.action === "yonlendirildi") ?? hops[0];
-  if (!routeHop) return null;
-  return Math.max(0, Math.round((acceptHop.createdAt - routeHop.createdAt) / 1000));
-}
-
-export function computeFlowEfficiencyKpis(chains: readonly ChainInput[]): FlowEfficiencyKpis {
-  const totalChains = chains.length;
-  if (totalChains === 0) {
-    return {
-      totalChains: 0,
-      avgAcceptMinutes: null,
-      avgHopWaitMinutes: null,
-      slaCompliancePct: 100,
-      activeEscalations: 0,
-      completedCount: 0,
-      bottleneckUnit: null,
-    };
-  }
-
-  const acceptDurationsSec: number[] = [];
-  const hopWaitDurationsSec: number[] = [];
-  let compliantCount = 0;
-  let activeEscalations = 0;
-  let completedCount = 0;
-
-  const unitStats = new Map<
-    string,
-    { unitCode: string; unitName: string; waitSecTotal: number; waitSamples: number; openCount: number }
-  >();
-
+export function computeFlowEfficiencyKpis(chains: readonly ChainInput[], nowMs = Date.now()): FlowEfficiencyKpis {
+  const accept: number[] = [], waits: number[] = [];
+  let closed = 0, closedLate = 0, overdueOpen = 0, completedCount = 0;
+  const units = new Map<string, { name: string; seconds: number; samples: number; open: number }>();
+  const unit = (code: string, name: string | null) => { const u = units.get(code) ?? { name: name || code, seconds: 0, samples: 0, open: 0 }; units.set(code, u); return u; };
   for (const chain of chains) {
-    if (!chain.slaBreached) {
-      compliantCount += 1;
-    }
     const isClosed = chain.status === "tamamlandi" || chain.status === "reddedildi";
-    if (chain.status === "tamamlandi") {
-      completedCount += 1;
+    if (chain.status === "tamamlandi") completedCount++;
+    if (isClosed) { closed++; if (chain.slaBreached) closedLate++; }
+    else { unit(chain.currentUnitCode, chain.currentUnitName).open++; if (chain.slaBreached) overdueOpen++; }
+    for (const hop of chain.hops) {
+      if (hop.action === "alindi" || !(hop.durationSec >= 0)) continue;
+      if (hop.action === "kabul_edildi") accept.push(hop.durationSec);
+      waits.push(hop.durationSec);
+      // Süre, işi o adıma kadar elinde tutan birimindir; işi yeni alan birimin değil.
+      const holder = hop.fromUnitCode ?? hop.toUnitCode;
+      if (holder) { const u = unit(holder, hop.fromUnitCode ? hop.fromUnitName : hop.toUnitName); u.seconds += hop.durationSec; u.samples++; }
     }
-    if (!isClosed && chain.slaBreached) {
-      activeEscalations += 1;
-    }
-
-    const accSec = acceptDurationSeconds(chain);
-    if (accSec !== null) {
-      acceptDurationsSec.push(accSec);
-    }
-
-    const unitEntry = unitStats.get(chain.currentUnitCode) ?? {
-      unitCode: chain.currentUnitCode,
-      unitName: chain.currentUnitName || chain.currentUnitCode,
-      waitSecTotal: 0,
-      waitSamples: 0,
-      openCount: 0,
-    };
-    if (!isClosed) {
-      unitEntry.openCount += 1;
-    }
-    unitStats.set(chain.currentUnitCode, unitEntry);
-
-    for (const hop of chain.hops ?? []) {
-      if (hop.action === "alindi") continue;
-      if (typeof hop.durationSec === "number" && hop.durationSec >= 0) {
-        hopWaitDurationsSec.push(hop.durationSec);
-        const hopUnitCode = hop.toUnitCode ?? hop.fromUnitCode ?? chain.currentUnitCode;
-        const hopUnitName = hop.toUnitName ?? hop.fromUnitName ?? chain.currentUnitName ?? hopUnitCode;
-        const entry = unitStats.get(hopUnitCode) ?? {
-          unitCode: hopUnitCode,
-          unitName: hopUnitName,
-          waitSecTotal: 0,
-          waitSamples: 0,
-          openCount: 0,
-        };
-        entry.waitSecTotal += hop.durationSec;
-        entry.waitSamples += 1;
-        unitStats.set(hopUnitCode, entry);
-      }
-    }
+    // Açık işte son adımdan bu yana süren bekleme de şu anki birime sayılır.
+    const last = chain.hops[chain.hops.length - 1];
+    if (!isClosed && last) { const u = unit(chain.currentUnitCode, chain.currentUnitName); u.seconds += Math.max(0, Math.round((nowMs - last.createdAt) / 1000)); u.samples++; }
   }
-
-  const avgAcceptMinutes =
-    acceptDurationsSec.length > 0
-      ? round1(acceptDurationsSec.reduce((sum, s) => sum + s, 0) / acceptDurationsSec.length / 60)
-      : null;
-
-  const avgHopWaitMinutes =
-    hopWaitDurationsSec.length > 0
-      ? round1(hopWaitDurationsSec.reduce((sum, s) => sum + s, 0) / hopWaitDurationsSec.length / 60)
-      : null;
-
-  const slaCompliancePct = Math.round((compliantCount / totalChains) * 100);
-
   let bottleneckUnit: BottleneckUnitInfo | null = null;
-  for (const stat of unitStats.values()) {
-    if (stat.waitSamples === 0 && stat.openCount === 0) continue;
-    const avgWaitMin = stat.waitSamples > 0 ? round1(stat.waitSecTotal / stat.waitSamples / 60) : 0;
-    if (
-      !bottleneckUnit ||
-      avgWaitMin > bottleneckUnit.avgWaitMinutes ||
-      (avgWaitMin === bottleneckUnit.avgWaitMinutes && stat.openCount > bottleneckUnit.openCount)
-    ) {
-      bottleneckUnit = {
-        unitCode: stat.unitCode,
-        unitName: stat.unitName,
-        avgWaitMinutes: avgWaitMin,
-        openCount: stat.openCount,
-      };
+  for (const [unitCode, u] of units) {
+    if (!u.samples || !u.seconds) continue;
+    const avgWaitMinutes = round1(u.seconds / u.samples / 60);
+    if (!bottleneckUnit || avgWaitMinutes > bottleneckUnit.avgWaitMinutes || (avgWaitMinutes === bottleneckUnit.avgWaitMinutes && u.open > bottleneckUnit.openCount)) {
+      bottleneckUnit = { unitCode, unitName: u.name, avgWaitMinutes, openCount: u.open };
     }
   }
-
+  const measuredCount = closed + overdueOpen;
   return {
-    totalChains,
-    avgAcceptMinutes,
-    avgHopWaitMinutes,
-    slaCompliancePct,
-    activeEscalations,
-    completedCount,
-    bottleneckUnit,
+    totalChains: chains.length, avgAcceptMinutes: averageMinutes(accept), avgHopWaitMinutes: averageMinutes(waits),
+    slaCompliancePct: measuredCount ? Math.round(((closed - closedLate) / measuredCount) * 100) : null,
+    measuredCount, overdueOpen, closedLate, completedCount, bottleneckUnit,
   };
 }

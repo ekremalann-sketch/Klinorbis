@@ -1,5 +1,5 @@
 import { CLOUD_PROFILE } from "./deployment-profile";
-import { demoEnabled } from "./automation-policy";
+import { demoEnabled, demoWritesAllowed } from "./automation-policy";
 import { aiConfigured, latestAiSuggestion } from "./ai-monitor";
 import { and, asc, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import type { getDb } from "../db";
@@ -46,7 +46,7 @@ export async function ensureOperationalSeed(db: Db) {
       slaMinutes: unit.slaMinutes,
     }))).onConflictDoNothing();
   }
-  if (!demoEnabled()) return;
+  if (!demoWritesAllowed()) return;
   await ensurePilotBaseline(db);
   await ensureControlTowerBaseline(db);
 

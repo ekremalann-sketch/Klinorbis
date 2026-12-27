@@ -11,7 +11,7 @@ import {
 } from "../../../db/schema";
 import { redactPII } from "../../../lib/privacy";
 import { absenceDecisionStatements } from "../../../lib/patient-access-store";
-import { appendAudit } from "../../../lib/audit";
+import { commitWithAudit, isStateConflict, requireRow, type AuditEntry } from "../../../lib/audit";
 import { unitExists } from "../../../lib/unit-directory";
 import {
   assertBrowserMutation,
@@ -88,44 +88,23 @@ export async function POST(request: Request) {
       }
       const now = new Date();
       const relatedReference = approval.ticketReference || approval.callReference || approval.reference;
-      const approvalClaim = db
-        .update(approvals)
-        .set({ unitCode: targetUnitCode, decisionNote: note })
-        .where(and(eq(approvals.reference, approval.reference), eq(approvals.status, "pending")))
-        .returning({ reference: approvals.reference });
-      const [claimed] = (
-        approval.ticketReference
-          ? await db.batch([
-              approvalClaim,
-              db.update(tickets).set({ previousUnitCode: approval.unitCode, unitCode: targetUnitCode, updatedAt: now }).where(eq(tickets.reference, approval.ticketReference)),
-              db.update(operationalTasks).set({ unitCode: targetUnitCode, updatedAt: now }).where(eq(operationalTasks.ticketReference, approval.ticketReference)),
-              db.insert(ticketEvents).values({
-                ticketReference: approval.ticketReference,
-                eventType: "approval_transferred",
-                actor: actor.email,
-                fromUnitCode: approval.unitCode,
-                toUnitCode: targetUnitCode,
-                detail: `Onay ${targetUnitCode} birimine aktarıldı. ${note}`,
-                createdAt: now,
-              }),
-            ])
-          : [await approvalClaim]
-      ) as [unknown[]];
-      if (!claimed.length) throw new SecurityError(409, "Onay başka bir işlemle değişti.", "ALREADY_DECIDED");
-      await db.insert(automationEvents).values({
-        ticketReference: relatedReference,
-        rule: "İnsan onayı · transfer",
-        outcome: `${approval.unitCode} → ${targetUnitCode}: ${note}`,
-        unitCode: targetUnitCode,
-        eventType: "approval_transfer",
-        actor: actor.email,
-      });
-      await appendAudit(db, {
-        actor: actor.email,
-        action: "approval.transfer",
-        resource: approval.reference,
-        detail: `${relatedReference}; from:${approval.unitCode}; to:${targetUnitCode}`,
-      });
+      // Onay hâlâ bekliyor ve hâlâ bu birimdeyse aktarılır; aksi hâlde talep, görev, olay ve denetim satırlarının hiçbiri yazılmaz.
+      const ticketReference = approval.ticketReference;
+      try {
+        await commitWithAudit(db, [
+          ...requireRow(db, sql`SELECT 1 FROM approvals WHERE reference=${approval.reference} AND status='pending' AND unit_code=${approval.unitCode}`),
+          db.update(approvals).set({ unitCode: targetUnitCode, decisionNote: note }).where(eq(approvals.reference, approval.reference)),
+          ...(ticketReference ? [
+            db.update(tickets).set({ previousUnitCode: approval.unitCode, unitCode: targetUnitCode, updatedAt: now }).where(eq(tickets.reference, ticketReference)),
+            db.update(operationalTasks).set({ unitCode: targetUnitCode, updatedAt: now }).where(eq(operationalTasks.ticketReference, ticketReference)),
+            db.insert(ticketEvents).values({ ticketReference, eventType: "approval_transferred", actor: actor.email, fromUnitCode: approval.unitCode, toUnitCode: targetUnitCode, detail: `Onay ${targetUnitCode} birimine aktarıldı. ${note}`, createdAt: now }),
+          ] : []),
+          db.insert(automationEvents).values({ ticketReference: relatedReference, rule: "İnsan onayı · transfer", outcome: `${approval.unitCode} → ${targetUnitCode}: ${note}`, unitCode: targetUnitCode, eventType: "approval_transfer", actor: actor.email }),
+        ], [{ actor: actor.email, action: "approval.transfer", resource: approval.reference, detail: `${relatedReference}; from:${approval.unitCode}; to:${targetUnitCode}` }]);
+      } catch (error) {
+        if (isStateConflict(error)) throw new SecurityError(409, "Onay bu sırada başka bir işlemle değişti.", "ALREADY_DECIDED");
+        throw error;
+      }
       const [updated] = await db.select().from(approvals).where(eq(approvals.reference, approval.reference)).limit(1);
       return Response.json({ approval: updated, relatedReference });
     }
@@ -149,56 +128,41 @@ export async function POST(request: Request) {
     }
     const now = new Date();
     const status = body.decision === "approve" ? "approved" : "rejected";
-    // D1 batch is atomic. The approval claim and all related state changes commit together.
+    // Onay, ilgili kayıtlar, olay ve denetim izi tek atomik yazımdır: denetim yazılamazsa onay da verilmemiş sayılır.
+    const approved = body.decision === "approve";
     const relatedReference = approval.ticketReference || approval.callReference || approval.reference;
-    const claim = db.update(approvals).set({ status, decidedBy: actor.email, decisionNote: note, decidedAt: now })
-      .where(and(eq(approvals.reference, approval.reference), eq(approvals.status, "pending"))).returning({ reference: approvals.reference });
+    const taskState = { status: approved ? "accepted" : "queued", acceptedBy: approved ? actor.email : null, acceptedAt: approved ? now : null, updatedAt: now };
+    const statements: Parameters<typeof commitWithAudit>[1] = [
+      ...requireRow(db, sql`SELECT 1 FROM approvals WHERE reference=${approval.reference} AND status='pending' AND unit_code=${approval.unitCode}`),
+      db.update(approvals).set({ status, decidedBy: actor.email, decisionNote: note, decidedAt: now }).where(eq(approvals.reference, approval.reference)),
+    ];
+    const audits: AuditEntry[] = [];
     if (approval.ticketReference) {
       const ticketReference = approval.ticketReference;
-      const claimedDecision = sql`exists (select 1 from approvals where reference = ${approval.reference} and decided_by = ${actor.email} and decided_at = ${now.getTime()} and status = ${status})`;
-      const ticketUpdate = db.update(tickets).set({ status: body.decision === "approve" ? "Kabul edildi" : "İnsan incelemesi gerekli", acceptedBy: body.decision === "approve" ? actor.email : null, acceptedAt: body.decision === "approve" ? now : null, updatedAt: now })
-        .where(and(eq(tickets.reference, ticketReference), eq(tickets.status, "Personele aktarıldı"), claimedDecision)).returning({ reference: tickets.reference });
-      const taskUpdate = db.update(operationalTasks).set({ status: body.decision === "approve" ? "accepted" : "queued", acceptedBy: body.decision === "approve" ? actor.email : null, acceptedAt: body.decision === "approve" ? now : null, updatedAt: now })
-        .where(and(eq(operationalTasks.ticketReference, ticketReference), claimedDecision, sql`exists (select 1 from tickets where reference = ${ticketReference} and updated_at = ${now.getTime()} and status = ${body.decision === "approve" ? "Kabul edildi" : "İnsan incelemesi gerekli"})`));
-      const [claimed, changed] = await db.batch([claim, ticketUpdate, taskUpdate]);
-      if (!claimed.length || !changed.length) throw new SecurityError(409, "Talep veya onay başka bir işlemle değişti.", "APPROVAL_STATE_CHANGED");
-      await db.insert(ticketEvents).values({ ticketReference, eventType: `approval_${status}`, actor: actor.email, fromUnitCode: approval.unitCode, toUnitCode: approval.unitCode, detail: `${approval.approvalType} kararı: ${status}. ${note}`, createdAt: now });
+      statements.push(
+        ...requireRow(db, sql`SELECT 1 FROM tickets WHERE reference=${ticketReference} AND status='Personele aktarıldı'`),
+        db.update(tickets).set({ status: approved ? "Kabul edildi" : "İnsan incelemesi gerekli", acceptedBy: approved ? actor.email : null, acceptedAt: approved ? now : null, updatedAt: now }).where(eq(tickets.reference, ticketReference)),
+        db.update(operationalTasks).set(taskState).where(eq(operationalTasks.ticketReference, ticketReference)),
+        db.insert(ticketEvents).values({ ticketReference, eventType: `approval_${status}`, actor: actor.email, fromUnitCode: approval.unitCode, toUnitCode: approval.unitCode, detail: `${approval.approvalType} kararı: ${status}. ${note}`, createdAt: now }),
+      );
     } else if (approval.callReference) {
       const callReference = approval.callReference;
-      const claimedDecision = sql`exists (select 1 from approvals where reference = ${approval.reference} and decided_by = ${actor.email} and decided_at = ${now.getTime()} and status = ${status})`;
-      const [claimed] = await db.batch([
-        claim,
-        db.update(operationalTasks).set({ status: body.decision === "approve" ? "accepted" : "queued", acceptedBy: body.decision === "approve" ? actor.email : null, acceptedAt: body.decision === "approve" ? now : null, updatedAt: now }).where(and(eq(operationalTasks.callReference, callReference), claimedDecision, sql`exists (select 1 from call_sessions where reference = ${callReference} and status != 'completed')`)),
-        db.update(callSessions).set({ lastMessageAt: now }).where(and(eq(callSessions.reference, callReference), ne(callSessions.status, "completed"), claimedDecision)),
-      ]);
-      if (!claimed.length) throw new SecurityError(409, "Onay başka bir işlemle değişti.", "ALREADY_DECIDED");
+      statements.push(
+        db.update(operationalTasks).set(taskState).where(and(eq(operationalTasks.callReference, callReference), sql`exists (select 1 from call_sessions where reference = ${callReference} and status != 'completed')`)),
+        db.update(callSessions).set({ lastMessageAt: now }).where(and(eq(callSessions.reference, callReference), ne(callSessions.status, "completed"))),
+      );
     } else if (absenceReference) {
-      // Onay kaydı ile yokluk planının uygulanması (öneriler, bildirimler, arama görevleri, denetim izi) tek işlemdir.
-      const { statements } = await absenceDecisionStatements(db, actor, absenceReference, body.decision === "approve" ? "approve" : "reject");
-      let claimed: unknown[] = [];
-      try { [claimed] = await db.batch([claim, ...statements] as Parameters<typeof db.batch>[0]) as [unknown[]]; }
-      catch (error) { if (/UNIQUE|constraint/i.test(`${String(error)} ${String((error as { cause?: unknown })?.cause ?? "")}`)) throw new SecurityError(409, "Onay başka bir işlemle değişti.", "ALREADY_DECIDED"); throw error; }
-      if (!claimed.length) throw new SecurityError(409, "Onay başka bir işlemle değişti.", "ALREADY_DECIDED");
-    } else {
-      const claimed = await claim;
-      if (!claimed.length) throw new SecurityError(409, "Onay başka bir işlemle değişti.", "ALREADY_DECIDED");
+      const absence = await absenceDecisionStatements(db, actor, absenceReference, approved ? "approve" : "reject");
+      statements.push(...(absence.statements as typeof statements));
+      audits.push(...absence.audits);
     }
-    await db
-      .insert(automationEvents)
-      .values({
-        ticketReference: relatedReference,
-        rule: `İnsan onayı · ${status}`,
-        outcome: note,
-        unitCode: approval.unitCode,
-        eventType: "approval_decision",
-        actor: actor.email,
-      });
-    await appendAudit(db, {
-      actor: actor.email,
-      action: `approval.${status}`,
-      resource: approval.reference,
-      detail: `${relatedReference}; unit:${approval.unitCode}`,
-    });
+    statements.push(db.insert(automationEvents).values({ ticketReference: relatedReference, rule: `İnsan onayı · ${status}`, outcome: note, unitCode: approval.unitCode, eventType: "approval_decision", actor: actor.email }));
+    audits.push({ actor: actor.email, action: `approval.${status}`, resource: approval.reference, detail: `${relatedReference}; unit:${approval.unitCode}` });
+    try { await commitWithAudit(db, statements, audits); }
+    catch (error) {
+      if (isStateConflict(error)) throw new SecurityError(409, "Talep veya onay bu sırada başka bir işlemle değişti.", approval.ticketReference ? "APPROVAL_STATE_CHANGED" : "ALREADY_DECIDED");
+      throw error;
+    }
     const [updated] = await db
       .select()
       .from(approvals)

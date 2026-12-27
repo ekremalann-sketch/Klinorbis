@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
-import { desc,sql } from "drizzle-orm";
-import { auditLogs } from "../db/schema";
+import { desc,eq,sql,type SQL } from "drizzle-orm";
+import { auditLogs,simopsGuard } from "../db/schema";
 
 function canonical(value:unknown):string{
  if(value===null||typeof value!=="object")return JSON.stringify(value);
@@ -51,17 +51,31 @@ export async function auditStatements(db:ReturnType<typeof import("../db").getDb
 type AuditDb=ReturnType<typeof import("../db").getDb>;
 type BatchStatement=Parameters<AuditDb["batch"]>[0][number];
 
-/** Durum değişikliklerini ve HMAC zincirli denetim kaydını tek atomik batch içinde yazar; denetim başarısız olursa tüm işlem geri alınır. */
+/** Koşul sağlanmıyorsa aynı batch'teki bütün yazımları geri aldıran ön koşul (tablo: simops_guard, CHECK ok=1). */
+export function requireRow(db:AuditDb,condition:SQL):BatchStatement[]{
+ const id=crypto.randomUUID();
+ return [
+  db.insert(simopsGuard).values({id,ok:sql`CASE WHEN EXISTS (${condition}) THEN 1 ELSE 0 END`}),
+  db.delete(simopsGuard).where(eq(simopsGuard.id,id)),
+ ];
+}
+function errorText(error:unknown){let out="";for(let i=0;i<6&&error;i++){out+=` ${String(error instanceof Error?error.message:error)}`;error=typeof error==="object"&&error!==null&&"cause" in error?(error as {cause?:unknown}).cause:null;}return out;}
+/** Yalnız ön koşul ve benzersizlik ihlalleri "başka işlem araya girdi" sayılır; denetim hatası bu gruba girmez. */
+export function isStateConflict(error:unknown){return /(CHECK|UNIQUE) constraint failed/i.test(errorText(error));}
+const AUDIT_ATTEMPTS=40;
+const pause=(attempt:number)=>new Promise<void>((resolve)=>setTimeout(resolve,Math.floor(Math.random()*Math.min(60,4+attempt*4))));
+
+/** Durum değişikliklerini ve HMAC zincirli denetim kaydını tek atomik batch içinde yazar; denetim başarısız olursa tüm işlem geri alınır.
+ *  Yoğun anda denetim zincirinin başı değişirse kullanıcıya yansıtmadan yeniden dener. */
 export async function commitWithAudit(db:AuditDb,statements:BatchStatement[],entries:AuditEntry[]){
- for(let attempt=0;attempt<6;attempt++){
+ for(let attempt=0;;attempt++){
   const audits=await auditStatements(db,entries);
   const all=[...statements,...audits] as [BatchStatement,...BatchStatement[]];
   try{
    return await db.batch(all);
   }catch(error){
-   if(auditHeadConflict(error)&&attempt<5)continue;
-   throw error;
+   if(!auditHeadConflict(error)||attempt>=AUDIT_ATTEMPTS)throw error;
+   await pause(attempt);
   }
  }
- throw new Error("Audit head contention; retry transaction");
 }

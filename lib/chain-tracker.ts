@@ -1,10 +1,15 @@
 // Adım adım kurumsal çağrı & süreç izleme motoru.
 // Her bağlantı noktası, alan kişi, veren/yönlendiren kişi, kabul eden kişi, onaylayan ve aktaran
 // kişi değişmez zincir adımı (process_chain_hops) ve HMAC denetim izi (audit_logs) olarak kaydedilir.
-import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+//
+// Yaşam döngüsü: açık → kabul (işlemde) → iş bitti (onay bekliyor) → bağımsız onay → kapanış.
+// İşi açan, yönlendiren, üstlenen veya bitiren kişi kendi işini onaylayamaz; bu denetim zincirin bütün
+// adımlarına bakar, son adıma değil. Her yazım, okunan durumu ön koşul olarak taşır: araya başka işlem
+// girerse hiçbir satır yazılmaz ve 409 döner.
+import { desc, eq, sql, type SQL } from "drizzle-orm";
 import type { getDb } from "../db";
 import { processChainHops, processChains, routingRules } from "../db/schema";
-import { commitWithAudit } from "./audit";
+import { commitWithAudit, isStateConflict, requireRow } from "./audit";
 import {
   CHANNEL_ENTRY_POINTS,
   isIntakeChannel,
@@ -12,8 +17,10 @@ import {
   unitLabelOf,
   type IntakeChannel,
 } from "./guided-intake";
-import { maskEmail, redactForDisplay, redactPII } from "./privacy";
+import { notificationStatements, roleRecipients, unitRecipients } from "./notifications";
+import { maskEmail, redactForDisplay, redactPII, redactTitle } from "./privacy";
 import {
+  canAccessUnit,
   cleanText,
   requireUnitAccess,
   SecurityError,
@@ -23,12 +30,20 @@ import {
 import { unitExists } from "./unit-directory";
 
 type Db = ReturnType<typeof getDb>;
+type ChainRow = typeof processChains.$inferSelect;
+type HopRow = typeof processChainHops.$inferSelect;
+type Statement = Parameters<typeof commitWithAudit>[1][number];
 
 export type ChainStatus = "acik" | "islemde" | "onay_bekliyor" | "tamamlandi" | "reddedildi";
-export type HopAction = "alindi" | "yonlendirildi" | "kabul_edildi" | "onaylandi" | "reddedildi" | "aktarildi" | "tamamlandi";
+export type HopAction = "alindi" | "yonlendirildi" | "kabul_edildi" | "is_bitti" | "onaylandi" | "geri_gonderildi" | "reddedildi" | "aktarildi" | "tamamlandi";
+export type ChainAction = "accept" | "complete" | "approve" | "rework" | "transfer" | "return" | "reject";
 
 const APPROVER_ROLES = new Set<SystemRole>(["operations_manager", "unit_manager", "clinician"]);
+const MANAGER_ROLES = new Set<SystemRole>(["operations_manager", "unit_manager"]);
+const WRITER_ROLES = new Set<SystemRole>(["operations_manager", "unit_manager", "clinician", "call_agent"]);
 const CLOSED_STATUSES = new Set<string>(["tamamlandi", "reddedildi"]);
+export const CHAIN_PAGE_SIZE = 50;
+const MAX_PAGE_SIZE = 100;
 
 export type ChainHopDTO = {
   id: number;
@@ -39,9 +54,7 @@ export type ChainHopDTO = {
   fromUnitName: string | null;
   toUnitCode: string | null;
   toUnitName: string | null;
-  givenBy: string | null;
   givenByLabel: string | null;
-  receivedBy: string | null;
   receivedByLabel: string | null;
   decision: string | null;
   reason: string | null;
@@ -51,24 +64,31 @@ export type ChainHopDTO = {
 
 export type ProcessChainDTO = {
   reference: string;
-  sourceChannel: IntakeChannel;
+  /** "zincir": /izleme kaydı · "talep": İşlerim ekranından açılan birim talebi (aynı iş, tek liste). */
+  source: "zincir" | "talep";
+  sourceChannel: IntakeChannel | "Uygulama";
   callerRef: string;
   requestTypeCode: string;
   title: string;
   location: string | null;
-  intakeActor: string;
+  note: string | null;
   intakeActorLabel: string;
   currentUnitCode: string;
   currentUnitName: string;
-  currentOwner: string | null;
   currentOwnerLabel: string | null;
+  isMine: boolean;
+  openedByMe: boolean;
   status: ChainStatus;
   slaDueAt: number | null;
   slaRemainingMin: number | null;
+  /** Hedef süre aşıldı: açık işte şu ana, kapanan işte kapanış anına göre. */
   slaBreached: boolean;
   createdAt: number;
   updatedAt: number;
   closedAt: number | null;
+  allowedActions: ChainAction[];
+  /** İşlem düğmesi yoksa nedeni (ör. "Bağımsız onay bekleniyor"). */
+  waitingFor: string | null;
   hops: ChainHopDTO[];
 };
 
@@ -86,7 +106,53 @@ export async function loadRoutingOverrides(db: Db): Promise<Record<string, strin
   return map;
 }
 
-function serializeHop(h: typeof processChainHops.$inferSelect): ChainHopDTO {
+const ms = (value: Date | number) => (value instanceof Date ? value.getTime() : Number(value));
+
+/** Bekleyen iş bu birime hangi birimden geldi? İade, gelinen yoldan bir adım geri gider (aynı işi iki kez iade etmek döngü yaratmaz). */
+export function previousUnitOf(hops: Pick<HopRow, "action" | "fromUnitCode" | "toUnitCode">[]): string | null {
+  const path: string[] = [];
+  for (const h of hops) {
+    if (!h.toUnitCode) continue;
+    if (!path.length) { path.push(h.toUnitCode); continue; }
+    if (h.toUnitCode === path[path.length - 1]) continue;
+    if (h.action === "reddedildi") path.pop();
+    else path.push(h.toUnitCode);
+  }
+  return path.length > 1 ? path[path.length - 2] : null;
+}
+
+/** Kişi zincirin herhangi bir adımında işi açtı, yönlendirdi, üstlendi veya bitirdi mi? Onay verme ve
+ *  "eksik var" kararı işi yürütmek sayılmaz; aynı bağımsız kişi düzeltilen işi yeniden onaylayabilir. */
+function workedOn(chain: ChainRow, hops: HopRow[], email: string) {
+  if (chain.intakeActor === email || chain.currentOwner === email) return true;
+  return hops.some((h) => h.action !== "onaylandi" && h.action !== "geri_gonderildi" && (h.givenBy === email || h.receivedBy === email));
+}
+/** Son kabulden sonra bu kişi zaten onay verdi mi? */
+function approvedThisStage(hops: HopRow[], email: string) {
+  const last = hops.findLastIndex((h) => h.action === "kabul_edildi" || h.action === "is_bitti");
+  return hops.slice(last + 1).some((h) => h.action === "onaylandi" && h.givenBy === email);
+}
+
+export function chainActions(actor: RequestActor, chain: ChainRow, hops: HopRow[]): { actions: ChainAction[]; waitingFor: string | null } {
+  if (CLOSED_STATUSES.has(chain.status)) return { actions: [], waitingFor: null };
+  const waiting = chain.status === "acik" ? "Birimin kabulü bekleniyor" : chain.status === "onay_bekliyor" ? "Bağımsız onay bekleniyor" : "İşi üstlenen görevli çalışıyor";
+  if (!WRITER_ROLES.has(actor.role) || !canAccessUnit(actor, chain.currentUnitCode)) return { actions: [], waitingFor: waiting };
+  const manager = MANAGER_ROLES.has(actor.role), owner = chain.currentOwner === actor.email;
+  const independent = APPROVER_ROLES.has(actor.role) && !workedOn(chain, hops, actor.email) && !approvedThisStage(hops, actor.email);
+  const actions: ChainAction[] = [];
+  if (chain.status === "acik" && !chain.currentOwner) actions.push("accept");
+  if (chain.status === "islemde" && owner) actions.push("complete");
+  if (chain.status !== "acik" && chain.currentOwner && independent) actions.push("approve");
+  if (chain.status === "onay_bekliyor" && independent) actions.push("rework");
+  if (chain.status !== "onay_bekliyor" && (!chain.currentOwner || owner || manager)) {
+    actions.push("transfer");
+    if (previousUnitOf(hops)) actions.push("return");
+  }
+  if (chain.status !== "onay_bekliyor" && manager && chain.intakeActor !== actor.email) actions.push("reject");
+  return { actions, waitingFor: actions.some((a) => a === "accept" || a === "complete" || (a === "approve" && chain.status === "onay_bekliyor")) ? null : waiting };
+}
+
+function serializeHop(h: HopRow): ChainHopDTO {
   return {
     id: h.id,
     chainReference: h.chainReference,
@@ -96,101 +162,149 @@ function serializeHop(h: typeof processChainHops.$inferSelect): ChainHopDTO {
     fromUnitName: h.fromUnitCode ? unitLabelOf(h.fromUnitCode) : null,
     toUnitCode: h.toUnitCode,
     toUnitName: h.toUnitCode ? unitLabelOf(h.toUnitCode) : null,
-    givenBy: h.givenBy,
     givenByLabel: h.givenBy ? maskEmail(h.givenBy) : null,
-    receivedBy: h.receivedBy,
     receivedByLabel: h.receivedBy ? maskEmail(h.receivedBy) : null,
     decision: h.decision,
     reason: h.reason,
     durationSec: h.durationSec,
-    createdAt: h.createdAt instanceof Date ? h.createdAt.getTime() : Number(h.createdAt),
+    createdAt: ms(h.createdAt),
   };
 }
 
-function serializeChain(
-  row: typeof processChains.$inferSelect,
-  hops: (typeof processChainHops.$inferSelect)[],
-  nowMs: number,
-): ProcessChainDTO {
-  const createdAt = row.createdAt instanceof Date ? row.createdAt.getTime() : Number(row.createdAt);
-  const updatedAt = row.updatedAt instanceof Date ? row.updatedAt.getTime() : Number(row.updatedAt);
-  const closedAt = row.closedAt ? (row.closedAt instanceof Date ? row.closedAt.getTime() : Number(row.closedAt)) : null;
-  const slaDueAt = row.slaDueAt ? (row.slaDueAt instanceof Date ? row.slaDueAt.getTime() : Number(row.slaDueAt)) : null;
-  const slaRemainingMin = slaDueAt ? Math.round((slaDueAt - (closedAt ?? nowMs)) / 60_000) : null;
-  const slaBreached = Boolean(slaDueAt && !closedAt && nowMs > slaDueAt);
-
+/** Yanıtta tam e-posta bulunmaz; kişi yalnız maskeli etiketle ve "bana ait mi" bilgisiyle gösterilir. */
+function serializeChain(actor: RequestActor, row: ChainRow, hops: HopRow[], nowMs: number): ProcessChainDTO {
+  const closedAt = row.closedAt ? ms(row.closedAt) : null;
+  const slaDueAt = row.slaDueAt ? ms(row.slaDueAt) : null;
+  const end = closedAt ?? nowMs;
+  const { actions, waitingFor } = chainActions(actor, row, hops);
   return {
     reference: row.reference,
+    source: "zincir",
     sourceChannel: row.sourceChannel as IntakeChannel,
     callerRef: row.callerRef,
     requestTypeCode: row.requestTypeCode,
     title: row.title,
     location: row.location,
-    intakeActor: row.intakeActor,
+    note: null,
     intakeActorLabel: maskEmail(row.intakeActor),
     currentUnitCode: row.currentUnitCode,
     currentUnitName: unitLabelOf(row.currentUnitCode),
-    currentOwner: row.currentOwner,
     currentOwnerLabel: row.currentOwner ? maskEmail(row.currentOwner) : null,
+    isMine: row.currentOwner === actor.email,
+    openedByMe: row.intakeActor === actor.email,
     status: row.status as ChainStatus,
     slaDueAt,
-    slaRemainingMin,
-    slaBreached,
-    createdAt,
-    updatedAt,
+    slaRemainingMin: slaDueAt ? Math.round((slaDueAt - end) / 60_000) : null,
+    slaBreached: Boolean(slaDueAt && end > slaDueAt),
+    createdAt: ms(row.createdAt),
+    updatedAt: ms(row.updatedAt),
     closedAt,
-    hops: hops.sort((a, b) => a.hopIndex - b.hopIndex).map(serializeHop),
+    allowedActions: actions,
+    waitingFor,
+    hops: hops.map(serializeHop),
   };
 }
 
-function canViewChain(
-  actor: RequestActor,
-  chain: typeof processChains.$inferSelect,
-  hops: (typeof processChainHops.$inferSelect)[],
-): boolean {
-  if (actor.canSeeAllUnits) return true;
-  if (chain.intakeActor === actor.email || chain.currentOwner === actor.email) return true;
-  if (actor.unitCodes.includes(chain.currentUnitCode)) return true;
-  return hops.some(
-    (h) =>
-      (h.fromUnitCode && actor.unitCodes.includes(h.fromUnitCode)) ||
-      (h.toUnitCode && actor.unitCodes.includes(h.toUnitCode)) ||
-      h.givenBy === actor.email ||
-      h.receivedBy === actor.email,
-  );
+/** Görünürlük veritabanında uygulanır: sayfa numarası değiştirmek başka birimin kaydını açmaz, yoğun kurumda
+ *  küçük birimin kaydı başka birimlerin kayıtları arasında kaybolmaz. */
+function visibleChains(actor: RequestActor): SQL {
+  if (actor.canSeeAllUnits) return sql`1=1`;
+  const units = sql`(SELECT value FROM json_each(${JSON.stringify(actor.unitCodes)}))`;
+  return sql`(process_chains.intake_actor=${actor.email} OR process_chains.current_owner=${actor.email} OR process_chains.current_unit_code IN ${units}
+    OR EXISTS (SELECT 1 FROM process_chain_hops h WHERE h.chain_reference=process_chains.reference
+      AND (h.given_by=${actor.email} OR h.received_by=${actor.email} OR h.from_unit_code IN ${units} OR h.to_unit_code IN ${units})))`;
+}
+export type ChainFilters = { status?: string | null; channel?: string | null; unitCode?: string | null; reference?: string | null; sinceMs?: number };
+function chainWhere(actor: RequestActor, f: ChainFilters): SQL {
+  const parts: SQL[] = [visibleChains(actor)];
+  const on = (v?: string | null): v is string => !!v && v !== "all";
+  if (on(f.status)) parts.push(f.status === "open" ? sql`process_chains.status IN ('acik','islemde','onay_bekliyor')` : sql`process_chains.status=${f.status}`);
+  if (on(f.channel)) parts.push(sql`process_chains.source_channel=${f.channel}`);
+  if (on(f.unitCode)) parts.push(sql`process_chains.current_unit_code=${f.unitCode}`);
+  if (on(f.reference)) parts.push(sql`process_chains.reference=${f.reference}`);
+  if (f.sinceMs) parts.push(sql`process_chains.created_at>=${f.sinceMs}`);
+  return sql.join(parts, sql` AND `);
+}
+/** Adımlar tek parametreyle (json_each) okunur; kayıt sayısı D1'in 100 bağlı değişken sınırına takılmaz. */
+async function hopsOf(db: Db, references: string[]) {
+  const byRef = new Map<string, HopRow[]>();
+  if (!references.length) return byRef;
+  const rows = await db.select().from(processChainHops)
+    .where(sql`${processChainHops.chainReference} IN (SELECT value FROM json_each(${JSON.stringify(references)}))`)
+    .orderBy(processChainHops.chainReference, processChainHops.hopIndex);
+  for (const h of rows) byRef.set(h.chainReference, [...(byRef.get(h.chainReference) ?? []), h]);
+  return byRef;
+}
+export function pageOf(page: unknown, size: unknown) {
+  const p = Number(page), n = Number(size);
+  return { page: Number.isSafeInteger(p) && p > 0 && p <= 10_000 ? p : 1, pageSize: Number.isSafeInteger(n) && n > 0 ? Math.min(n, MAX_PAGE_SIZE) : CHAIN_PAGE_SIZE };
 }
 
-export async function listChains(
-  db: Db,
-  actor: RequestActor,
-  filters?: { status?: string | null; channel?: string | null; unitCode?: string | null },
-): Promise<ProcessChainDTO[]> {
-  const rows = await db.select().from(processChains).orderBy(desc(processChains.createdAt)).limit(120);
-  if (!rows.length) return [];
-  const refs = rows.map((r) => r.reference);
-  const allHops = await db.select().from(processChainHops).where(inArray(processChainHops.chainReference, refs));
-  const hopsByRef = new Map<string, (typeof processChainHops.$inferSelect)[]>();
-  for (const h of allHops) {
-    const list = hopsByRef.get(h.chainReference) ?? [];
-    list.push(h);
-    hopsByRef.set(h.chainReference, list);
-  }
+export async function listChains(db: Db, actor: RequestActor, filters: ChainFilters = {}, range: { limit: number; offset: number } = { limit: CHAIN_PAGE_SIZE, offset: 0 }): Promise<ProcessChainDTO[]> {
+  const rows = await db.select().from(processChains).where(chainWhere(actor, filters))
+    .orderBy(desc(processChains.createdAt), desc(processChains.reference)).limit(range.limit).offset(range.offset);
+  const hops = await hopsOf(db, rows.map((r) => r.reference));
   const nowMs = Date.now();
-  return rows
-    .filter((r) => canViewChain(actor, r, hopsByRef.get(r.reference) ?? []))
-    .filter((r) => !filters?.status || filters.status === "all" || r.status === filters.status)
-    .filter((r) => !filters?.channel || filters.channel === "all" || r.sourceChannel === filters.channel)
-    .filter((r) => !filters?.unitCode || filters.unitCode === "all" || r.currentUnitCode === filters.unitCode)
-    .map((r) => serializeChain(r, hopsByRef.get(r.reference) ?? [], nowMs));
+  return rows.map((r) => serializeChain(actor, r, hops.get(r.reference) ?? [], nowMs));
+}
+export async function countChains(db: Db, actor: RequestActor, filters: ChainFilters = {}) {
+  const [row] = await db.select({ n: sql<number>`count(*)` }).from(processChains).where(chainWhere(actor, filters));
+  return Number(row?.n ?? 0);
 }
 
 export async function getChainWithHops(db: Db, reference: string) {
   const [chain] = await db.select().from(processChains).where(eq(processChains.reference, reference)).limit(1);
   if (!chain) throw new SecurityError(404, "İzleme zinciri bulunamadı.", "CHAIN_NOT_FOUND");
-  const hops = await db.select().from(processChainHops).where(eq(processChainHops.chainReference, reference));
-  hops.sort((a, b) => a.hopIndex - b.hopIndex);
+  const hops = await db.select().from(processChainHops).where(eq(processChainHops.chainReference, reference)).orderBy(processChainHops.hopIndex);
   return { chain, hops };
 }
+
+type Change = {
+  chain: ChainRow; hops: HopRow[]; now: Date;
+  set: Partial<Pick<ChainRow, "currentUnitCode" | "currentOwner" | "status" | "closedAt">>;
+  hop: { action: HopAction; toUnitCode: string; givenBy: string | null; receivedBy: string | null; decision: string | null; reason: string };
+  audit: { action: string; detail: string };
+  notify?: Statement[];
+};
+/** Tek yazım yolu: okunan durum hâlâ geçerliyse zincir, adım, bildirim ve denetim kaydı birlikte yazılır. */
+async function commitChange(db: Db, actor: RequestActor, c: Change) {
+  const last = c.hops[c.hops.length - 1];
+  const nextIndex = (last?.hopIndex ?? -1) + 1;
+  const reference = c.chain.reference;
+  const unchanged = sql`SELECT 1 FROM process_chains WHERE reference=${reference} AND status=${c.chain.status} AND current_unit_code=${c.chain.currentUnitCode}
+    AND current_owner IS ${c.chain.currentOwner} AND (SELECT COALESCE(MAX(hop_index),-1) FROM process_chain_hops WHERE chain_reference=${reference})=${last?.hopIndex ?? -1}`;
+  try {
+    await commitWithAudit(db, [
+      ...requireRow(db, unchanged),
+      db.update(processChains).set({ ...c.set, updatedAt: c.now }).where(eq(processChains.reference, reference)),
+      db.insert(processChainHops).values({
+        chainReference: reference, hopIndex: nextIndex, action: c.hop.action,
+        fromUnitCode: c.chain.currentUnitCode, toUnitCode: c.hop.toUnitCode,
+        givenBy: c.hop.givenBy, receivedBy: c.hop.receivedBy, decision: c.hop.decision, reason: c.hop.reason,
+        durationSec: last ? Math.max(0, Math.round((c.now.getTime() - ms(last.createdAt)) / 1000)) : 0,
+        createdAt: c.now,
+      }),
+      ...(c.notify ?? []),
+    ], [{ actor: actor.email, action: c.audit.action, resource: reference, detail: `${c.audit.detail}; hop:${nextIndex}` }]);
+  } catch (error) {
+    if (!isStateConflict(error)) throw error;
+    const fresh = await getChainWithHops(db, reference);
+    if (c.hop.action === "kabul_edildi" && fresh.chain.currentOwner) throw new SecurityError(409, `Bu işi az önce ${maskEmail(fresh.chain.currentOwner)} kabul etti.`, "ALREADY_ACCEPTED");
+    throw new SecurityError(409, "Kayıt bu sırada başka bir işlemle değişti; liste yenilendi, tekrar deneyin.", CLOSED_STATUSES.has(fresh.chain.status) ? "CHAIN_CLOSED" : "CHAIN_CONFLICT");
+  }
+  const refreshed = await getChainWithHops(db, reference);
+  return serializeChain(actor, refreshed.chain, refreshed.hops, Date.now());
+}
+
+const chainPath = (reference: string) => `/izleme?kayit=${reference}`;
+/** Birime iş düştüğünde bütün etkin üyelere; üye yoksa operasyon yöneticisine haber verilir. */
+async function unitNotice(db: Db, actor: RequestActor, unitCode: string, reference: string, title: string, detail: string, key: string, now: Date, roles?: string[]) {
+  let to = await unitRecipients(db, unitCode, roles);
+  if (!to.length) to = await roleRecipients(db, "operations_manager");
+  return notificationStatements(db, to.filter((e) => e !== actor.email), { kind: "task", title, detail, path: chainPath(reference), key }, now);
+}
+const personNotice = (db: Db, actor: RequestActor, emails: (string | null)[], reference: string, title: string, detail: string, key: string, now: Date) =>
+  notificationStatements(db, emails.filter((e): e is string => !!e && e !== actor.email), { kind: "task", title, detail, path: chainPath(reference), key }, now);
 
 export async function createChain(
   db: Db,
@@ -228,9 +342,9 @@ export async function createChain(
     targetUnitCode = candidate;
   }
 
-  const maskedTitle = redactForDisplay(rawTitle);
+  const maskedTitle = redactTitle(rawTitle);
   const maskedCaller = redactPII(rawCaller).maskedText;
-  const maskedLocation = rawLocation ? redactForDisplay(rawLocation) : null;
+  const maskedLocation = rawLocation ? redactTitle(rawLocation) : null;
   const entryUnit = CHANNEL_ENTRY_POINTS[input.sourceChannel].unitCode;
   const now = new Date();
   const slaDueAt = new Date(now.getTime() + suggestion.slaMinutes * 60_000);
@@ -281,6 +395,7 @@ export async function createChain(
         durationSec: 0,
         createdAt: now,
       }),
+      ...await unitNotice(db, actor, targetUnitCode, reference, `Yeni iş: ${suggestion.requestTypeLabel}`, `${maskedTitle}${maskedLocation ? ` · ${maskedLocation}` : ""}`, `chain:${reference}:1`, now),
     ],
     [
       {
@@ -293,342 +408,148 @@ export async function createChain(
   );
 
   const { chain, hops } = await getChainWithHops(db, reference);
-  return { chain: serializeChain(chain, hops, Date.now()), suggestion };
+  return { chain: serializeChain(actor, chain, hops, Date.now()), suggestion };
+}
+
+async function openChain(db: Db, actor: RequestActor, reference: string, closedMessage: string) {
+  const found = await getChainWithHops(db, reference);
+  requireUnitAccess(actor, found.chain.currentUnitCode);
+  if (CLOSED_STATUSES.has(found.chain.status)) throw new SecurityError(409, closedMessage, "CHAIN_CLOSED");
+  return found;
 }
 
 export async function acceptChain(db: Db, actor: RequestActor, reference: string) {
-  const { chain, hops } = await getChainWithHops(db, reference);
-  requireUnitAccess(actor, chain.currentUnitCode);
-  if (CLOSED_STATUSES.has(chain.status)) {
-    throw new SecurityError(409, "Kapanmış süreç kabul edilemez.", "CHAIN_CLOSED");
-  }
-  if (chain.currentOwner) {
-    throw new SecurityError(409, "Bu adım başka bir personel tarafından zaten kabul edilmiş.", "ALREADY_ACCEPTED");
-  }
-
-  const now = new Date();
-  const lastHop = hops[hops.length - 1];
-  const lastAt = lastHop ? (lastHop.createdAt instanceof Date ? lastHop.createdAt.getTime() : Number(lastHop.createdAt)) : now.getTime();
-  const durationSec = Math.max(0, Math.round((now.getTime() - lastAt) / 1000));
-  const nextIndex = (lastHop?.hopIndex ?? -1) + 1;
-
-  try {
-    await commitWithAudit(
-      db,
-      [
-        db
-          .update(processChains)
-          .set({ currentOwner: actor.email, status: "islemde", updatedAt: now })
-          .where(and(eq(processChains.reference, reference), isNull(processChains.currentOwner), sql`${processChains.status} IN ('acik', 'islemde', 'onay_bekliyor')`))
-          .returning({ reference: processChains.reference }),
-        db.insert(processChainHops).values({
-          chainReference: reference,
-          hopIndex: nextIndex,
-          action: "kabul_edildi",
-          fromUnitCode: chain.currentUnitCode,
-          toUnitCode: chain.currentUnitCode,
-          givenBy: lastHop?.givenBy ?? chain.intakeActor,
-          receivedBy: actor.email,
-          decision: null,
-          reason: "Birim sorumlusu / görevlisi tarafından teslim alındı.",
-          durationSec,
-          createdAt: now,
-        }),
-      ],
-      [
-        {
-          actor: actor.email,
-          action: "chain.accept",
-          resource: reference,
-          detail: `unit:${chain.currentUnitCode}; hop:${nextIndex}`,
-        },
-      ],
-    );
-  } catch (error) {
-    if (/UNIQUE|constraint/i.test(`${String(error)} ${String((error as { cause?: unknown })?.cause ?? "")}`)) {
-      throw new SecurityError(409, "Bu adım eşzamanlı başka bir işlemle kabul edildi.", "ALREADY_ACCEPTED");
-    }
-    throw error;
-  }
-
-  const refreshed = await getChainWithHops(db, reference);
-  return serializeChain(refreshed.chain, refreshed.hops, Date.now());
+  const { chain, hops } = await openChain(db, actor, reference, "Kapanmış süreç kabul edilemez.");
+  if (chain.currentOwner) throw new SecurityError(409, `Bu işi ${maskEmail(chain.currentOwner)} zaten kabul etmiş.`, "ALREADY_ACCEPTED");
+  const now = new Date(), last = hops[hops.length - 1];
+  return commitChange(db, actor, {
+    chain, hops, now,
+    set: { currentOwner: actor.email, status: "islemde" },
+    hop: { action: "kabul_edildi", toUnitCode: chain.currentUnitCode, givenBy: last?.givenBy ?? chain.intakeActor, receivedBy: actor.email, decision: null, reason: "Birim görevlisi işi teslim aldı." },
+    audit: { action: "chain.accept", detail: `unit:${chain.currentUnitCode}` },
+    notify: personNotice(db, actor, [chain.intakeActor], reference, "Kaydınız kabul edildi", `${unitLabelOf(chain.currentUnitCode)} · ${chain.title}`, `chain:${reference}:${hops.length}`, now),
+  });
 }
 
-export async function approveChain(
-  db: Db,
-  actor: RequestActor,
-  reference: string,
-  input: { reason?: unknown; nextUnitCode?: unknown },
-) {
-  if (!APPROVER_ROLES.has(actor.role)) {
-    throw new SecurityError(403, "Onay yetkisi yalnız yönetici veya yetkili klinik roldedir.", "APPROVAL_ROLE_REQUIRED");
-  }
-  const { chain, hops } = await getChainWithHops(db, reference);
-  requireUnitAccess(actor, chain.currentUnitCode);
-  if (CLOSED_STATUSES.has(chain.status)) {
-    throw new SecurityError(409, "Kapanmış süreç onaylanamaz.", "CHAIN_CLOSED");
-  }
+/** İşi üstlenen kişi "iş bitti" der; kayıt kapanmaz, bağımsız onaya düşer. */
+export async function completeChain(db: Db, actor: RequestActor, reference: string, input: { reason?: unknown }) {
+  const { chain, hops } = await openChain(db, actor, reference, "Bu süreç zaten kapanmış.");
+  if (!chain.currentOwner || chain.status === "acik") throw new SecurityError(409, "Kabul edilmemiş iş kapatılamaz.", "NOT_ACCEPTED");
+  if (chain.currentOwner !== actor.email) throw new SecurityError(403, "İşi yalnız üstlenen kişi bitirebilir.", "NOT_OWNER");
+  if (chain.status === "onay_bekliyor") throw new SecurityError(409, "İş zaten bağımsız onay bekliyor.", "AWAITING_APPROVAL");
+  const reason = input.reason ? redactForDisplay(cleanText(input.reason, "Kapanış notu", 2, 300)) : "İş bitti; bağımsız onaya gönderildi.";
+  const now = new Date();
+  // Birimde işe karışmamış yetkili yoksa onay operasyon yöneticisine düşer.
+  const involved = new Set([chain.intakeActor, actor.email, ...hops.filter((h) => h.action !== "onaylandi" && h.action !== "geri_gonderildi").flatMap((h) => [h.givenBy, h.receivedBy])]);
+  const unitApprovers = (await unitRecipients(db, chain.currentUnitCode, ["unit_manager", "clinician"])).filter((e) => !involved.has(e));
+  const approvers = unitApprovers.length ? unitApprovers : await roleRecipients(db, "operations_manager");
+  return commitChange(db, actor, {
+    chain, hops, now,
+    set: { status: "onay_bekliyor" },
+    hop: { action: "is_bitti", toUnitCode: chain.currentUnitCode, givenBy: actor.email, receivedBy: null, decision: null, reason },
+    audit: { action: "chain.work_done", detail: `unit:${chain.currentUnitCode}` },
+    notify: personNotice(db, actor, approvers, reference, "Onayınız bekleniyor", `${unitLabelOf(chain.currentUnitCode)} · ${chain.title}`, `chain:${reference}:${hops.length}`, now),
+  });
+}
 
-  const lastHop = hops[hops.length - 1];
-  // Görevler ayrılığı (SoD): kaydı açan, son yönlendiren veya adımı yürüten kişi kendi adımını onaylayamaz.
-  if (
-    chain.intakeActor === actor.email ||
-    chain.currentOwner === actor.email ||
-    lastHop?.givenBy === actor.email ||
-    lastHop?.receivedBy === actor.email
-  ) {
-    throw new SecurityError(
-      403,
-      "Görevler ayrılığı (SoD) gereği kaydı açan, yönlendiren veya üstlenen kişi kendi adımını onaylayamaz.",
-      "SOD_SELF_APPROVAL_BLOCKED",
-    );
+function requireIndependentApprover(actor: RequestActor, chain: ChainRow, hops: HopRow[]) {
+  if (!APPROVER_ROLES.has(actor.role)) throw new SecurityError(403, "Onay yetkisi yalnız yönetici veya yetkili klinik roldedir.", "APPROVAL_ROLE_REQUIRED");
+  if (workedOn(chain, hops, actor.email)) {
+    throw new SecurityError(403, "Görevler ayrılığı: kaydı açan, yönlendiren, üstlenen veya daha önce üzerinde çalışan kişi bu işi onaylayamaz.", "SOD_SELF_APPROVAL_BLOCKED");
   }
+}
 
+/** Bağımsız onay. Onay bekleyen işte kaydı kapatır; süren işte ara onaydır, kapanış onayının yerine geçmez. */
+export async function approveChain(db: Db, actor: RequestActor, reference: string, input: { reason?: unknown; nextUnitCode?: unknown }) {
+  if (!APPROVER_ROLES.has(actor.role)) throw new SecurityError(403, "Onay yetkisi yalnız yönetici veya yetkili klinik roldedir.", "APPROVAL_ROLE_REQUIRED");
+  const { chain, hops } = await openChain(db, actor, reference, "Kapanmış süreç onaylanamaz.");
+  requireIndependentApprover(actor, chain, hops);
+  if (!chain.currentOwner || chain.status === "acik") throw new SecurityError(409, "Kabul edilmemiş iş onaylanamaz.", "NOT_ACCEPTED");
+  if (approvedThisStage(hops, actor.email)) throw new SecurityError(409, "Bu aşama için onayınız zaten kayıtlı.", "ALREADY_APPROVED");
   let nextUnit: string | null = null;
   if (typeof input.nextUnitCode === "string" && input.nextUnitCode.trim()) {
-    const candidate = input.nextUnitCode.trim().toUpperCase();
-    if (!unitExists(candidate)) throw new SecurityError(400, "Geçersiz hedef birim kodu.", "INVALID_UNIT");
-    nextUnit = candidate;
+    nextUnit = input.nextUnitCode.trim().toUpperCase();
+    if (!unitExists(nextUnit)) throw new SecurityError(400, "Geçersiz hedef birim kodu.", "INVALID_UNIT");
+    if (nextUnit === chain.currentUnitCode) nextUnit = null;
   }
-
-  const reason = input.reason
-    ? redactForDisplay(cleanText(input.reason, "Onay notu", 2, 300))
-    : "Bağımsız yetkili onayı verildi.";
-
-  const now = new Date();
-  const lastAt = lastHop ? (lastHop.createdAt instanceof Date ? lastHop.createdAt.getTime() : Number(lastHop.createdAt)) : now.getTime();
-  const durationSec = Math.max(0, Math.round((now.getTime() - lastAt) / 1000));
-  const nextIndex = (lastHop?.hopIndex ?? -1) + 1;
-  const targetUnit = nextUnit ?? chain.currentUnitCode;
-
-  await commitWithAudit(
-    db,
-    [
-      db
-        .update(processChains)
-        .set({
-          currentUnitCode: targetUnit,
-          currentOwner: nextUnit ? null : chain.currentOwner,
-          status: nextUnit ? "acik" : "islemde",
-          updatedAt: now,
-        })
-        .where(eq(processChains.reference, reference)),
-      db.insert(processChainHops).values({
-        chainReference: reference,
-        hopIndex: nextIndex,
-        action: "onaylandi",
-        fromUnitCode: chain.currentUnitCode,
-        toUnitCode: targetUnit,
-        givenBy: actor.email,
-        receivedBy: nextUnit ? null : chain.currentOwner,
-        decision: "approved",
-        reason,
-        durationSec,
-        createdAt: now,
-      }),
-    ],
-    [
-      {
-        actor: actor.email,
-        action: "chain.approve",
-        resource: reference,
-        detail: `from:${chain.currentUnitCode}; to:${targetUnit}; hop:${nextIndex}`,
-      },
-    ],
-  );
-
-  const refreshed = await getChainWithHops(db, reference);
-  return serializeChain(refreshed.chain, refreshed.hops, Date.now());
+  const closes = !nextUnit && chain.status === "onay_bekliyor";
+  const reason = input.reason ? redactForDisplay(cleanText(input.reason, "Onay notu", 2, 300)) : "Bağımsız yetkili onayı verildi.";
+  const now = new Date(), target = nextUnit ?? chain.currentUnitCode;
+  return commitChange(db, actor, {
+    chain, hops, now,
+    set: nextUnit ? { currentUnitCode: nextUnit, currentOwner: null, status: "acik" } : closes ? { status: "tamamlandi", closedAt: now } : {},
+    hop: { action: closes ? "tamamlandi" : "onaylandi", toUnitCode: target, givenBy: actor.email, receivedBy: nextUnit ? null : chain.currentOwner, decision: "approved", reason },
+    audit: { action: closes ? "chain.complete" : "chain.approve", detail: `from:${chain.currentUnitCode}; to:${target}` },
+    notify: nextUnit
+      ? await unitNotice(db, actor, nextUnit, reference, "Biriminize iş iletildi", chain.title, `chain:${reference}:${hops.length}`, now)
+      : personNotice(db, actor, [chain.currentOwner, ...(closes ? [chain.intakeActor] : [])], reference, closes ? "İş onaylandı ve kapandı" : "Ara onay verildi", chain.title, `chain:${reference}:${hops.length}`, now),
+  });
 }
 
-export async function rejectChain(
-  db: Db,
-  actor: RequestActor,
-  reference: string,
-  input: { reason?: unknown; returnToPrevious?: unknown },
-) {
-  const { chain, hops } = await getChainWithHops(db, reference);
-  requireUnitAccess(actor, chain.currentUnitCode);
-  if (CLOSED_STATUSES.has(chain.status)) {
-    throw new SecurityError(409, "Kapanmış süreç reddedilemez.", "CHAIN_CLOSED");
+/** Onaylayan "eksik var" der: iş aynı görevliye gerekçeyle döner. */
+export async function reworkChain(db: Db, actor: RequestActor, reference: string, input: { reason?: unknown }) {
+  const { chain, hops } = await openChain(db, actor, reference, "Kapanmış süreç geri gönderilemez.");
+  requireIndependentApprover(actor, chain, hops);
+  if (chain.status !== "onay_bekliyor") throw new SecurityError(409, "Yalnız onay bekleyen iş geri gönderilebilir.", "NOT_AWAITING_APPROVAL");
+  const reason = redactForDisplay(cleanText(input.reason, "Eksik açıklaması", 5, 400));
+  const now = new Date();
+  return commitChange(db, actor, {
+    chain, hops, now,
+    set: { status: "islemde" },
+    hop: { action: "geri_gonderildi", toUnitCode: chain.currentUnitCode, givenBy: actor.email, receivedBy: chain.currentOwner, decision: "rework", reason },
+    audit: { action: "chain.rework", detail: `unit:${chain.currentUnitCode}` },
+    notify: personNotice(db, actor, [chain.currentOwner], reference, "Eksik var: iş size geri geldi", `${chain.title} · ${reason}`, `chain:${reference}:${hops.length}`, now),
+  });
+}
+
+function requireMover(actor: RequestActor, chain: ChainRow) {
+  if (chain.status === "onay_bekliyor") throw new SecurityError(409, "İş onay bekliyor; önce onaylanmalı ya da eksik gerekçesiyle geri gönderilmeli.", "AWAITING_APPROVAL");
+  if (chain.currentOwner && chain.currentOwner !== actor.email && !MANAGER_ROLES.has(actor.role)) {
+    throw new SecurityError(403, "Üstlenilmiş işi yalnız üstlenen kişi veya birim sorumlusu gönderebilir.", "NOT_OWNER");
   }
+}
+
+/** Gerekçeli iade (önceki birime) veya nihai ret. Nihai ret yalnız yöneticinindir ve kaydı açan kişi veremez. */
+export async function rejectChain(db: Db, actor: RequestActor, reference: string, input: { reason?: unknown; returnToPrevious?: unknown }) {
+  const { chain, hops } = await openChain(db, actor, reference, "Kapanmış süreç reddedilemez.");
   const reason = redactForDisplay(cleanText(input.reason, "Ret gerekçesi", 5, 400));
+  requireMover(actor, chain);
   const now = new Date();
-  const lastHop = hops[hops.length - 1];
-  const lastAt = lastHop ? (lastHop.createdAt instanceof Date ? lastHop.createdAt.getTime() : Number(lastHop.createdAt)) : now.getTime();
-  const durationSec = Math.max(0, Math.round((now.getTime() - lastAt) / 1000));
-  const nextIndex = (lastHop?.hopIndex ?? -1) + 1;
-
-  const previousHop = [...hops].reverse().find((h) => h.fromUnitCode && h.fromUnitCode !== chain.currentUnitCode);
-  const shouldReturn = input.returnToPrevious === true && Boolean(previousHop?.fromUnitCode);
-  const nextUnit = shouldReturn ? previousHop!.fromUnitCode! : chain.currentUnitCode;
-
-  await commitWithAudit(
-    db,
-    [
-      db
-        .update(processChains)
-        .set({
-          currentUnitCode: nextUnit,
-          currentOwner: null,
-          status: shouldReturn ? "acik" : "reddedildi",
-          closedAt: shouldReturn ? null : now,
-          updatedAt: now,
-        })
-        .where(eq(processChains.reference, reference)),
-      db.insert(processChainHops).values({
-        chainReference: reference,
-        hopIndex: nextIndex,
-        action: "reddedildi",
-        fromUnitCode: chain.currentUnitCode,
-        toUnitCode: nextUnit,
-        givenBy: actor.email,
-        receivedBy: null,
-        decision: "rejected",
-        reason,
-        durationSec,
-        createdAt: now,
-      }),
-    ],
-    [
-      {
-        actor: actor.email,
-        action: "chain.reject",
-        resource: reference,
-        detail: `unit:${chain.currentUnitCode}; returned:${shouldReturn}; to:${nextUnit}`,
-      },
-    ],
-  );
-
-  const refreshed = await getChainWithHops(db, reference);
-  return serializeChain(refreshed.chain, refreshed.hops, Date.now());
+  if (input.returnToPrevious === true) {
+    const previous = previousUnitOf(hops);
+    if (!previous) throw new SecurityError(409, "İade edilecek önceki birim yok; başka birime aktarın veya birim sorumlusu reddetsin.", "NO_PREVIOUS_UNIT");
+    return commitChange(db, actor, {
+      chain, hops, now,
+      set: { currentUnitCode: previous, currentOwner: null, status: "acik" },
+      hop: { action: "reddedildi", toUnitCode: previous, givenBy: actor.email, receivedBy: null, decision: "returned", reason },
+      audit: { action: "chain.return", detail: `from:${chain.currentUnitCode}; to:${previous}` },
+      notify: await unitNotice(db, actor, previous, reference, `İade edildi: ${unitLabelOf(chain.currentUnitCode)}`, `${chain.title} · ${reason}`, `chain:${reference}:${hops.length}`, now),
+    });
+  }
+  if (!MANAGER_ROLES.has(actor.role)) throw new SecurityError(403, "Kaydı reddederek kapatma yetkisi birim sorumlusu veya operasyon yöneticisindedir.", "MANAGER_REQUIRED");
+  if (chain.intakeActor === actor.email) throw new SecurityError(403, "Kaydı açan kişi kendi kaydını reddederek kapatamaz.", "SOD_SELF_REJECT_BLOCKED");
+  return commitChange(db, actor, {
+    chain, hops, now,
+    set: { currentOwner: null, status: "reddedildi", closedAt: now },
+    hop: { action: "reddedildi", toUnitCode: chain.currentUnitCode, givenBy: actor.email, receivedBy: null, decision: "rejected", reason },
+    audit: { action: "chain.reject", detail: `unit:${chain.currentUnitCode}` },
+    notify: personNotice(db, actor, [chain.intakeActor, chain.currentOwner], reference, "Kaydınız reddedildi", `${chain.title} · ${reason}`, `chain:${reference}:${hops.length}`, now),
+  });
 }
 
-export async function transferChain(
-  db: Db,
-  actor: RequestActor,
-  reference: string,
-  input: { nextUnitCode?: unknown; reason?: unknown },
-) {
-  const { chain, hops } = await getChainWithHops(db, reference);
-  requireUnitAccess(actor, chain.currentUnitCode);
-  if (CLOSED_STATUSES.has(chain.status)) {
-    throw new SecurityError(409, "Kapanmış süreç aktarılamaz.", "CHAIN_CLOSED");
-  }
+export async function transferChain(db: Db, actor: RequestActor, reference: string, input: { nextUnitCode?: unknown; reason?: unknown }) {
+  const { chain, hops } = await openChain(db, actor, reference, "Kapanmış süreç aktarılamaz.");
   const nextUnitCode = typeof input.nextUnitCode === "string" ? input.nextUnitCode.trim().toUpperCase() : "";
-  if (!nextUnitCode || !unitExists(nextUnitCode)) {
-    throw new SecurityError(400, "Geçerli bir hedef birim seçin.", "INVALID_UNIT");
-  }
-  if (nextUnitCode === chain.currentUnitCode) {
-    throw new SecurityError(400, "Süreç zaten seçili birimde.", "SAME_UNIT");
-  }
+  if (!nextUnitCode || !unitExists(nextUnitCode)) throw new SecurityError(400, "Geçerli bir hedef birim seçin.", "INVALID_UNIT");
+  if (nextUnitCode === chain.currentUnitCode) throw new SecurityError(400, "Süreç zaten seçili birimde.", "SAME_UNIT");
   const reason = redactForDisplay(cleanText(input.reason, "Aktarım gerekçesi", 5, 400));
-
+  requireMover(actor, chain);
   const now = new Date();
-  const lastHop = hops[hops.length - 1];
-  const lastAt = lastHop ? (lastHop.createdAt instanceof Date ? lastHop.createdAt.getTime() : Number(lastHop.createdAt)) : now.getTime();
-  const durationSec = Math.max(0, Math.round((now.getTime() - lastAt) / 1000));
-  const nextIndex = (lastHop?.hopIndex ?? -1) + 1;
-
-  await commitWithAudit(
-    db,
-    [
-      db
-        .update(processChains)
-        .set({
-          currentUnitCode: nextUnitCode,
-          currentOwner: null,
-          status: "acik",
-          updatedAt: now,
-        })
-        .where(eq(processChains.reference, reference)),
-      db.insert(processChainHops).values({
-        chainReference: reference,
-        hopIndex: nextIndex,
-        action: "aktarildi",
-        fromUnitCode: chain.currentUnitCode,
-        toUnitCode: nextUnitCode,
-        givenBy: actor.email,
-        receivedBy: null,
-        decision: "transferred",
-        reason,
-        durationSec,
-        createdAt: now,
-      }),
-    ],
-    [
-      {
-        actor: actor.email,
-        action: "chain.transfer",
-        resource: reference,
-        detail: `from:${chain.currentUnitCode}; to:${nextUnitCode}; hop:${nextIndex}`,
-      },
-    ],
-  );
-
-  const refreshed = await getChainWithHops(db, reference);
-  return serializeChain(refreshed.chain, refreshed.hops, Date.now());
-}
-
-export async function completeChain(
-  db: Db,
-  actor: RequestActor,
-  reference: string,
-  input: { reason?: unknown },
-) {
-  const { chain, hops } = await getChainWithHops(db, reference);
-  requireUnitAccess(actor, chain.currentUnitCode);
-  if (CLOSED_STATUSES.has(chain.status)) {
-    throw new SecurityError(409, "Bu süreç zaten kapanmış.", "CHAIN_CLOSED");
-  }
-  if (!chain.currentOwner || chain.status === "acik") {
-    throw new SecurityError(409, "Kabul edilmemiş iş kapatılamaz.", "NOT_ACCEPTED");
-  }
-  const reason = input.reason
-    ? redactForDisplay(cleanText(input.reason, "Kapanış notu", 2, 300))
-    : "Süreç tamamlandı ve kapatıldı.";
-  const now = new Date();
-  const lastHop = hops[hops.length - 1];
-  const lastAt = lastHop ? (lastHop.createdAt instanceof Date ? lastHop.createdAt.getTime() : Number(lastHop.createdAt)) : now.getTime();
-  const durationSec = Math.max(0, Math.round((now.getTime() - lastAt) / 1000));
-  const nextIndex = (lastHop?.hopIndex ?? -1) + 1;
-
-  await commitWithAudit(
-    db,
-    [
-      db
-        .update(processChains)
-        .set({
-          status: "tamamlandi",
-          closedAt: now,
-          updatedAt: now,
-        })
-        .where(eq(processChains.reference, reference)),
-      db.insert(processChainHops).values({
-        chainReference: reference,
-        hopIndex: nextIndex,
-        action: "tamamlandi",
-        fromUnitCode: chain.currentUnitCode,
-        toUnitCode: chain.currentUnitCode,
-        givenBy: actor.email,
-        receivedBy: actor.email,
-        decision: "completed",
-        reason,
-        durationSec,
-        createdAt: now,
-      }),
-    ],
-    [
-      {
-        actor: actor.email,
-        action: "chain.complete",
-        resource: reference,
-        detail: `unit:${chain.currentUnitCode}; hop:${nextIndex}`,
-      },
-    ],
-  );
-
-  const refreshed = await getChainWithHops(db, reference);
-  return serializeChain(refreshed.chain, refreshed.hops, Date.now());
+  return commitChange(db, actor, {
+    chain, hops, now,
+    set: { currentUnitCode: nextUnitCode, currentOwner: null, status: "acik" },
+    hop: { action: "aktarildi", toUnitCode: nextUnitCode, givenBy: actor.email, receivedBy: null, decision: "transferred", reason },
+    audit: { action: "chain.transfer", detail: `from:${chain.currentUnitCode}; to:${nextUnitCode}` },
+    notify: await unitNotice(db, actor, nextUnitCode, reference, `Biriminize iş aktarıldı: ${unitLabelOf(chain.currentUnitCode)}`, `${chain.title} · ${reason}`, `chain:${reference}:${hops.length}`, now),
+  });
 }

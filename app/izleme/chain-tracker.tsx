@@ -4,8 +4,8 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import type { ChainHopDTO, ProcessChainDTO } from "../../lib/chain-tracker";
 import {
-  computeFlowEfficiencyKpis,
   OPERATIONAL_AUTOMATION_CHAINS,
+  type FlowEfficiencyKpis,
 } from "../../lib/flow-analytics";
 import type { GuidedIntakeSuggestion, IntakeChannel } from "../../lib/guided-intake";
 import CorporateShell from "../corporate-shell";
@@ -18,6 +18,10 @@ type IntakeSnapshot = {
   requestTypes: { code: string; label: string; group: string; defaultUnit: string; minutes: number; hint: string }[];
   units: { code: string; name: string; kind: string }[];
   chains: ProcessChainDTO[];
+  total: number;
+  page: number;
+  pageSize: number;
+  kpis: FlowEfficiencyKpis & { counts: Record<"acik" | "islemde" | "onay_bekliyor" | "tamamlandi", number>; days: number };
   generatedAt: number;
 };
 
@@ -33,10 +37,12 @@ const HOP_LABELS: Record<ChainHopDTO["action"], string> = {
   alindi: "Kayıt Alındı (Bağlantı Noktası)",
   yonlendirildi: "Birime Yönlendirildi",
   kabul_edildi: "Birim Tarafından Kabul Edildi",
-  onaylandi: "Bağımsız Onay Verildi",
-  reddedildi: "Gerekçeyle Reddedildi",
+  is_bitti: "İş Bitti, Onaya Gönderildi",
+  onaylandi: "Ara Onay Verildi",
+  geri_gonderildi: "Eksik Var, Geri Gönderildi",
+  reddedildi: "Reddedildi / İade Edildi",
   aktarildi: "Sonraki Birime Aktarıldı",
-  tamamlandi: "Süreç Tamamlandı",
+  tamamlandi: "Onaylandı ve Kapandı",
 };
 
 function fmtTime(ms: number) {
@@ -75,6 +81,7 @@ export default function ChainTracker() {
   const [selectedRef, setSelectedRef] = useState<string>("");
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [channelFilter, setChannelFilter] = useState<string>("all");
+  const [page, setPage] = useState(1);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
 
@@ -88,7 +95,6 @@ export default function ChainTracker() {
 
   // Seçili zincir işlem alanları
   const [rejectReason, setRejectReason] = useState("");
-  const [returnPrev, setReturnPrev] = useState(true);
   const [transferUnit, setTransferUnit] = useState("");
   const [transferReason, setTransferReason] = useState("");
   const [approveNote, setApproveNote] = useState("");
@@ -98,6 +104,7 @@ export default function ChainTracker() {
       const qs = new URLSearchParams();
       if (statusFilter !== "all") qs.set("status", statusFilter);
       if (channelFilter !== "all") qs.set("channel", channelFilter);
+      if (page > 1) qs.set("page", String(page));
       const res = await fetch(`/api/intake?${qs.toString()}`, { cache: "no-store" });
       const data = (await res.json()) as IntakeSnapshot & { error?: string };
       if (!res.ok) throw new Error(data.error || "Veri alınamadı.");
@@ -110,13 +117,14 @@ export default function ChainTracker() {
     } catch (err) {
       setFeedback({ kind: "error", text: err instanceof Error ? err.message : "Bağlantı hatası." });
     }
-  }, [statusFilter, channelFilter]);
+  }, [statusFilter, channelFilter, page]);
 
   useEffect(() => {
     let active = true;
     const qs = new URLSearchParams();
     if (statusFilter !== "all") qs.set("status", statusFilter);
     if (channelFilter !== "all") qs.set("channel", channelFilter);
+    if (page > 1) qs.set("page", String(page));
     fetch(`/api/intake?${qs.toString()}`, { cache: "no-store" })
       .then((res) => res.json().then((data) => ({ ok: res.ok, data: data as IntakeSnapshot & { error?: string } })))
       .then(({ ok, data }) => {
@@ -138,7 +146,7 @@ export default function ChainTracker() {
     return () => {
       active = false;
     };
-  }, [statusFilter, channelFilter]);
+  }, [statusFilter, channelFilter, page]);
 
   // Canlı deterministik klinik dışı rota önizlemesi (serbest metin URL yerine POST gövdesinde gönderilir)
   useEffect(() => {
@@ -175,20 +183,7 @@ export default function ChainTracker() {
     [snap, selectedRef],
   );
 
-  const kpis = useMemo(() => {
-    const list = snap?.chains ?? [];
-    return {
-      acik: list.filter((c) => c.status === "acik").length,
-      islemde: list.filter((c) => c.status === "islemde" || c.status === "onay_bekliyor").length,
-      breached: list.filter((c) => c.slaBreached).length,
-      tamamlandi: list.filter((c) => c.status === "tamamlandi").length,
-    };
-  }, [snap]);
-
-  const efficiencyKpis = useMemo(
-    () => computeFlowEfficiencyKpis(snap?.chains ?? []),
-    [snap],
-  );
+  const kpis = snap?.kpis;
 
   async function handleCreate(e: FormEvent) {
     e.preventDefault();
@@ -236,14 +231,7 @@ export default function ChainTracker() {
   }
 
   const isClosed = selectedChain?.status === "tamamlandi" || selectedChain?.status === "reddedildi";
-  const canCloseSelected = Boolean(
-    selectedChain &&
-      !isClosed &&
-      selectedChain.currentOwner &&
-      selectedChain.status !== "acik" &&
-      snap?.actor &&
-      (snap.actor.role === "operations_manager" || snap.actor.unitCodes.includes(selectedChain.currentUnitCode)),
-  );
+  const can = (action: ProcessChainDTO["allowedActions"][number]) => !!selectedChain?.allowedActions.includes(action);
 
   return (
     <CorporateShell
@@ -266,10 +254,10 @@ export default function ChainTracker() {
           )}
 
           <section className="iz-kpis" aria-label="Süreç özeti">
-            <div className="iz-kpi"><b>{kpis.acik}</b><span>Kabul Bekleyen</span></div>
-            <div className="iz-kpi"><b>{kpis.islemde}</b><span>İşlemde</span></div>
-            <div className={`iz-kpi ${kpis.breached > 0 ? "warn" : ""}`}><b>{kpis.breached}</b><span>Hedef Süre (SLA) Aşımı</span></div>
-            <div className="iz-kpi"><b>{kpis.tamamlandi}</b><span>Tamamlanan</span></div>
+            <div className="iz-kpi"><b>{kpis?.counts.acik ?? "—"}</b><span>Kabul Bekleyen</span></div>
+            <div className="iz-kpi"><b>{kpis ? kpis.counts.islemde + kpis.counts.onay_bekliyor : "—"}</b><span>İşlemde</span></div>
+            <div className={`iz-kpi ${(kpis?.overdueOpen ?? 0) > 0 ? "warn" : ""}`}><b>{kpis?.overdueOpen ?? "—"}</b><span>Hedef Süre (SLA) Aşımı</span></div>
+            <div className="iz-kpi"><b>{kpis?.counts.tamamlandi ?? "—"}</b><span>Tamamlanan</span></div>
           </section>
 
           <section className="iz-matrix-card" aria-labelledby="automation-matrix-heading">
@@ -283,35 +271,31 @@ export default function ChainTracker() {
               <span className="iz-matrix-badge">Klinik Karar Yok · Yalnız Süreç Otomasyonu</span>
             </div>
 
-            <div className="iz-eff-kpis" aria-label="Canlı verimlilik göstergeleri">
+            <div className="iz-eff-kpis" aria-label="Verimlilik göstergeleri">
               <div className="iz-eff-kpi">
-                <small>SLA Uyumu</small>
-                <b>%{efficiencyKpis.slaCompliancePct}</b>
-                <span>{efficiencyKpis.totalChains} izlenen zincir</span>
+                <small>Hedef süreye uyum</small>
+                <b>{kpis?.slaCompliancePct != null ? `%${kpis.slaCompliancePct}` : "Veri yok"}</b>
+                <span>{kpis?.measuredCount ?? 0} ölçülen iş · son {kpis?.days ?? 30} gün</span>
               </div>
               <div className="iz-eff-kpi">
-                <small>Ort. Kabul Süresi</small>
-                <b>{efficiencyKpis.avgAcceptMinutes !== null ? `${efficiencyKpis.avgAcceptMinutes} dk` : "—"}</b>
-                <span>Yönlendirme → Kabul</span>
+                <small>Ort. kabul süresi</small>
+                <b>{kpis?.avgAcceptMinutes != null ? `${kpis.avgAcceptMinutes} dk` : "Veri yok"}</b>
+                <span>Yönlendirme → kabul</span>
               </div>
               <div className="iz-eff-kpi">
-                <small>Ort. Adım Bekleme</small>
-                <b>{efficiencyKpis.avgHopWaitMinutes !== null ? `${efficiencyKpis.avgHopWaitMinutes} dk` : "—"}</b>
-                <span>Birimler arası aktarım</span>
+                <small>Ort. adım bekleme</small>
+                <b>{kpis?.avgHopWaitMinutes != null ? `${kpis.avgHopWaitMinutes} dk` : "Veri yok"}</b>
+                <span>Bir adımdan sonrakine</span>
               </div>
-              <div className={`iz-eff-kpi ${efficiencyKpis.activeEscalations > 0 ? "warn" : ""}`}>
-                <small>Aktif Eskalasyon</small>
-                <b>{efficiencyKpis.activeEscalations}</b>
-                <span>Tamamlanan: {efficiencyKpis.completedCount}</span>
+              <div className={`iz-eff-kpi ${(kpis?.overdueOpen ?? 0) > 0 ? "warn" : ""}`}>
+                <small>Geciken açık iş</small>
+                <b>{kpis?.overdueOpen ?? "—"}</b>
+                <span>Geç kapanan: {kpis?.closedLate ?? 0}</span>
               </div>
               <div className="iz-eff-kpi">
-                <small>Darboğaz Birim</small>
-                <b>{efficiencyKpis.bottleneckUnit ? efficiencyKpis.bottleneckUnit.unitCode : "—"}</b>
-                <span>
-                  {efficiencyKpis.bottleneckUnit
-                    ? `${efficiencyKpis.bottleneckUnit.unitName} · ${efficiencyKpis.bottleneckUnit.avgWaitMinutes} dk`
-                    : "Bekleyen darboğaz yok"}
-                </span>
+                <small>En çok bekleten birim</small>
+                <b>{kpis?.bottleneckUnit?.unitCode ?? "Veri yok"}</b>
+                <span>{kpis?.bottleneckUnit ? `${kpis.bottleneckUnit.unitName} · ort. ${kpis.bottleneckUnit.avgWaitMinutes} dk` : "Ölçülecek bekleme yok"}</span>
               </div>
             </div>
 
@@ -332,8 +316,8 @@ export default function ChainTracker() {
                     {flow.steps.map((step, index) => (
                       <div key={`${flow.id}-${index}`} className="iz-flow-step-wrap">
                         <span className="iz-flow-arrow" aria-hidden="true">→</span>
-                        <Link href={step.targetPath ?? flow.nextAutoLinkPath} className="iz-flow-node">
-                          <strong>{step.unitCode} · {step.slaLabel}</strong>
+                        <Link href={step.targetPath} className="iz-flow-node">
+                          <strong>{step.unitCode} · {step.targetLabel}</strong>
                           <span>{step.label}</span>
                         </Link>
                       </div>
@@ -452,19 +436,21 @@ export default function ChainTracker() {
                   </p>
                 </div>
                 <div className="iz-filters">
-                  <select aria-label="Durum filtresi" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+                  <select aria-label="Durum filtresi" value={statusFilter} onChange={(e) => { setPage(1); setStatusFilter(e.target.value); }}>
                     <option value="all">Tüm durumlar</option>
                     <option value="acik">Açık</option>
                     <option value="islemde">İşlemde</option>
+                    <option value="onay_bekliyor">Onay bekliyor</option>
                     <option value="tamamlandi">Tamamlandı</option>
                     <option value="reddedildi">Reddedildi</option>
                   </select>
-                  <select aria-label="Kanal filtresi" value={channelFilter} onChange={(e) => setChannelFilter(e.target.value)}>
+                  <select aria-label="Kanal filtresi" value={channelFilter} onChange={(e) => { setPage(1); setChannelFilter(e.target.value); }}>
                     <option value="all">Tüm kanallar</option>
                     <option value="Telefon">Telefon</option>
                     <option value="Web">Web</option>
                     <option value="QR">QR</option>
                     <option value="Periyodik">Periyodik</option>
+                    <option value="Uygulama">İşlerim talepleri</option>
                   </select>
                   <button type="button" className="iz-btn secondary" onClick={() => void load()}>
                     Yenile
@@ -496,6 +482,14 @@ export default function ChainTracker() {
                     </button>
                   ))}
                 </div>
+
+                {snap && snap.total > snap.pageSize && (
+                  <div className="iz-action-row" role="group" aria-label="Sayfalar">
+                    <button type="button" className="iz-btn secondary" disabled={page <= 1} onClick={() => setPage(page - 1)}>Önceki</button>
+                    <span className="iz-sub">{page} / {Math.ceil(snap.total / snap.pageSize)} · {snap.total} kayıt</span>
+                    <button type="button" className="iz-btn secondary" disabled={page * snap.pageSize >= snap.total} onClick={() => setPage(page + 1)}>Sonraki</button>
+                  </div>
+                )}
 
                 <div>
                   {!selectedChain ? (
@@ -556,69 +550,22 @@ export default function ChainTracker() {
 
                       {!isClosed && (
                         <div className="iz-actions-panel">
+                          {selectedChain.source === "talep" && <p className="iz-sub">{selectedChain.waitingFor}. Bu talep <Link href="/islerim">İşlerim</Link> ekranından yürütülür.{selectedChain.note ? ` Not: ${selectedChain.note}` : ""}</p>}
+                          {selectedChain.source === "zincir" && selectedChain.waitingFor && <p className="iz-sub">{selectedChain.waitingFor}.</p>}
                           <div className="iz-action-row">
-                            {!selectedChain.currentOwner && (
-                              <button
-                                type="button"
-                                className="iz-btn primary"
-                                disabled={busy}
-                                onClick={() =>
-                                  void runAction(
-                                    { action: "accept", reference: selectedChain.reference },
-                                    "Süreç adımı üzerinize kabul edildi.",
-                                  )
-                                }
-                              >
-                                Kabul Et
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              className="iz-btn info"
-                              disabled={busy}
-                              onClick={() =>
-                                void runAction(
-                                  {
-                                    action: "approve",
-                                    reference: selectedChain.reference,
-                                    reason: approveNote.trim() || undefined,
-                                  },
-                                  "Bağımsız onay kaydedildi.",
-                                )
-                              }
-                            >
-                              Onayla (SoD)
-                            </button>
-                            {canCloseSelected && (
-                              <button
-                                type="button"
-                                className="iz-btn secondary"
-                                disabled={busy}
-                                onClick={() =>
-                                  void runAction(
-                                    { action: "complete", reference: selectedChain.reference },
-                                    "Süreç tamamlandı ve kapatıldı.",
-                                  )
-                                }
-                              >
-                                Tamamla ve Kapat
-                              </button>
-                            )}
+                            {can("accept") && <button type="button" className="iz-btn primary" disabled={busy} onClick={() => void runAction({ action: "accept", reference: selectedChain.reference }, "İş üzerinize kabul edildi.")}>Kabul Et</button>}
+                            {can("complete") && <button type="button" className="iz-btn primary" disabled={busy} onClick={() => void runAction({ action: "complete", reference: selectedChain.reference, reason: approveNote.trim() || undefined }, "İş bitti; bağımsız onaya gönderildi.")}>İşi Bitirdim</button>}
+                            {can("approve") && <button type="button" className="iz-btn info" disabled={busy} onClick={() => void runAction({ action: "approve", reference: selectedChain.reference, reason: approveNote.trim() || undefined }, selectedChain.status === "onay_bekliyor" ? "Onaylandı ve kapandı." : "Ara onay kaydedildi.")}>{selectedChain.status === "onay_bekliyor" ? "Onayla ve Kapat" : "Ara Onay Ver"}</button>}
+                            {can("rework") && <button type="button" className="iz-btn secondary" disabled={busy || approveNote.trim().length < 5} onClick={() => void runAction({ action: "rework", reference: selectedChain.reference, reason: approveNote.trim() }, "Eksik gerekçesiyle işi yapana geri gönderildi.")}>Eksik Var, Geri Gönder</button>}
                           </div>
-
-                          <div className="iz-action-box">
+                          {(can("complete") || can("approve")) && <div className="iz-action-box">
                             <label className="iz-field">
-                              Onay Notu (isteğe bağlı)
-                              <input
-                                value={approveNote}
-                                maxLength={250}
-                                onChange={(e) => setApproveNote(e.target.value)}
-                                placeholder="Onay açıklaması"
-                              />
+                              {can("rework") ? "Not (geri göndermek için zorunlu, en az 5 karakter)" : "Not (isteğe bağlı)"}
+                              <input value={approveNote} maxLength={250} onChange={(e) => setApproveNote(e.target.value)} />
                             </label>
-                          </div>
+                          </div>}
 
-                          <div className="iz-action-box">
+                          {can("transfer") && <div className="iz-action-box">
                             <strong>Sonraki Birime Aktar</strong>
                             <div className="iz-action-row">
                               <select
@@ -660,10 +607,10 @@ export default function ChainTracker() {
                                 Sonraki Birime Aktar
                               </button>
                             </div>
-                          </div>
+                          </div>}
 
-                          <div className="iz-action-box">
-                            <strong>Gerekçeyle Reddet</strong>
+                          {(can("return") || can("reject")) && <div className="iz-action-box">
+                            <strong>İade veya Ret</strong>
                             <div className="iz-action-row">
                               <input
                                 value={rejectReason}
@@ -671,34 +618,10 @@ export default function ChainTracker() {
                                 onChange={(e) => setRejectReason(e.target.value)}
                                 placeholder="Ret gerekçesi (en az 5 karakter)"
                               />
-                              <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: "0.82rem" }}>
-                                <input
-                                  type="checkbox"
-                                  checked={returnPrev}
-                                  onChange={(e) => setReturnPrev(e.target.checked)}
-                                />
-                                Önceki birime iade et
-                              </label>
-                              <button
-                                type="button"
-                                className="iz-btn danger"
-                                disabled={busy || rejectReason.trim().length < 5}
-                                onClick={() =>
-                                  void runAction(
-                                    {
-                                      action: "reject",
-                                      reference: selectedChain.reference,
-                                      reason: rejectReason.trim(),
-                                      returnToPrevious: returnPrev,
-                                    },
-                                    "Ret kararı kaydedildi.",
-                                  )
-                                }
-                              >
-                                Gerekçeyle Reddet
-                              </button>
+                              {can("return") && <button type="button" className="iz-btn danger" disabled={busy || rejectReason.trim().length < 5} onClick={() => void runAction({ action: "reject", reference: selectedChain.reference, reason: rejectReason.trim(), returnToPrevious: true }, "İş önceki birime iade edildi.")}>Önceki Birime İade Et</button>}
+                              {can("reject") && <button type="button" className="iz-btn danger" disabled={busy || rejectReason.trim().length < 5} onClick={() => void runAction({ action: "reject", reference: selectedChain.reference, reason: rejectReason.trim(), returnToPrevious: false }, "Kayıt reddedilerek kapatıldı.")}>Reddet ve Kapat</button>}
                             </div>
-                          </div>
+                          </div>}
                         </div>
                       )}
                     </div>

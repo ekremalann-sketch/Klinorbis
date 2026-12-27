@@ -74,6 +74,9 @@ export async function loadRoute(relativePath) {
 
 export function setRuntime(d1, env) {
   globalThis.__KLINORBIS_DEMO_ENABLED = env.demoEnabled ?? "1"; // Existing fixtures exercise the explicit training environment.
+  // Bellek içi veritabanı ayrı eğitim veritabanı sayılır; kurum veritabanı davranışı demoDatabase:"0" ile sınanır.
+  globalThis.__KLINORBIS_DEMO_DATABASE = env.demoDatabase ?? "1";
+  globalThis.__KLINORBIS_CONTROL_TOWER_SEEDED = false;
   globalThis.__KLINORBIS_DB = d1;
   globalThis.__KLINORBIS_SECURITY_ENV = {auditHmacKey:"synthetic-audit-key-for-test-only-0001",securityLogSalt:"test-only-security-salt",...env};
   globalThis.__KLINORBIS_OPERATIONAL_SEEDED = false;

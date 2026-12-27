@@ -8,6 +8,7 @@ import type { getDb } from "../db";
 import { operationalTasks } from "../db/schema";
 import { auditHeadConflict, auditStatements } from "./audit";
 import { automationStopped } from "./automation-policy";
+import { notTrainingTask } from "./training-filter";
 import { findUnit } from "./hospital-units";
 import { notificationStatements, roleRecipients, unitRecipients } from "./notifications";
 
@@ -28,7 +29,7 @@ export async function escalateOverdueTasks(db: Db, now = new Date(), limit = 100
   if (await automationStopped(db)) return { checked: 0, escalated: 0, paused: true };
   const rows = await db.select().from(operationalTasks).where(and(
     notInArray(operationalTasks.status, CLOSED), lt(operationalTasks.dueAt, now), lt(operationalTasks.escalationLevel, 2),
-    sql`${operationalTasks.sourceType} not like 'pilot_%'`,
+    notTrainingTask(),
     sql`not exists (select 1 from call_sessions c where c.reference = ${operationalTasks.callReference} and c.training = 1)`,
   )).limit(limit);
   if (!rows.length) return { checked: 0, escalated: 0, paused: false };

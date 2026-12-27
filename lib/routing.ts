@@ -5,7 +5,7 @@
 //  - Talep, hedef birimde sahipsiz görev olarak açılır; işi o birimin sorumlusu dağıtır (Birimim) veya ekipten biri kabul eder.
 //  - İş bitince talep eden kişiye bildirilir; talep eden "tamam" ya da "sorun sürüyor" der (sürüyorsa aynı birime yeniden açılır).
 import { and, desc, eq, inArray, notInArray, sql } from "drizzle-orm";
-import { demoEnabled } from "./automation-policy";
+import { visibleTask } from "./training-filter";
 import type { getDb } from "../db";
 import { operationalTasks, routingRules, serviceRequests, staffAccounts, unitMemberships } from "../db/schema";
 import { auditStatements } from "./audit";
@@ -75,7 +75,7 @@ export async function routingCenter(db: Db, actor: RequestActor) {
   const members = await db.select({ unit: unitMemberships.unitCode, email: unitMemberships.email }).from(unitMemberships)
     .innerJoin(staffAccounts, eq(staffAccounts.email, unitMemberships.email)).where(and(eq(unitMemberships.active, true), eq(staffAccounts.active, true)));
   const open = await db.select({ unit: operationalTasks.unitCode, total: sql<number>`count(*)`, unassigned: sql<number>`sum(case when ${operationalTasks.assignedUser} is null then 1 else 0 end)` }).from(operationalTasks)
-    .where(and(inArray(operationalTasks.status, OPEN), demoEnabled() ? undefined : sql`${operationalTasks.sourceType} not like 'pilot_%'`)).groupBy(operationalTasks.unitCode);
+    .where(and(inArray(operationalTasks.status, OPEN), visibleTask())).groupBy(operationalTasks.unitCode);
   const countBy = <T,>(xs: T[], key: (x: T) => string) => xs.reduce((m, x) => m.set(key(x), (m.get(key(x)) ?? 0) + 1), new Map<string, number>());
   const memberCount = countBy(members, (m) => m.unit), openCount = new Map(open.map((o) => [o.unit, o.total])), unassigned = new Map(open.map((o) => [o.unit, o.unassigned]));
   const changed = new Map(rows.map((r) => [r.requestCode, r]));

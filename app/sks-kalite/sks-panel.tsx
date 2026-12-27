@@ -19,6 +19,7 @@ type SksCheck = {
   verifiedByLabel: string | null;
   decisionReason: string | null;
   createdAt: number;
+  canVerify: boolean;
 };
 
 type WasteLog = {
@@ -35,6 +36,9 @@ type WasteLog = {
   recordedByLabel: string;
   handedOverByLabel: string | null;
   timer: WasteTimerInfo;
+  storagePlace: string | null;
+  capacityOk: boolean | null;
+  canUpdate: boolean;
 };
 
 type QualityDoc = {
@@ -48,6 +52,8 @@ type QualityDoc = {
   approvedByLabel: string | null;
   decisionReason: string | null;
   updatedAt: number;
+  canSubmit: boolean;
+  canApprove: boolean;
 };
 
 type QualityIncident = {
@@ -60,13 +66,20 @@ type QualityIncident = {
   summary: string;
   status: string;
   reporterLabel: string;
+  kindLabel: string;
+  sourceRef: string | null;
+  rootCause: string | null;
+  correctiveAction: string | null;
+  allowedActions: string[];
   decisionReason: string | null;
   createdAt: number;
 };
 
 type SksData = {
   actor: { email: string; label: string; role: string; unitCodes: string[]; canSeeAllUnits: boolean };
-  categories: { code: string; label: string }[];
+  categories: { code: string; label: string; unitCode: string; period: string; unit: string }[];
+  periods: string[];
+  totals: Record<"checks" | "waste" | "documents" | "incidents", number>;
   incidentKinds: { code: string; label: string }[];
   units: { code: string; name: string }[];
   checks: SksCheck[];
@@ -75,6 +88,8 @@ type SksData = {
   incidents: QualityIncident[];
 };
 
+const STATUS_TEXT: Record<string, string> = { taslak: "Taslak", onay_bekliyor: "Onay bekliyor", yayinda: "Yayında", reddedildi: "Reddedildi", acik: "Açık", incelemede: "İncelemede", dof_acildi: "DÖF açık", dogrulama_bekliyor: "Etkinlik doğrulaması bekliyor", kapandi: "Kapandı" };
+type SaveResult = { autoNonconforming?: boolean; incidentReference?: string | null; status?: string };
 type TabKey = "checks" | "waste" | "docs" | "incidents";
 
 async function postSks(body: Record<string, unknown>) {
@@ -86,7 +101,7 @@ async function postSks(body: Record<string, unknown>) {
     },
     body: JSON.stringify(body),
   });
-  const data = (await res.json()) as { error?: string };
+  const data = (await res.json()) as SaveResult & { error?: string };
   if (!res.ok) throw new Error(data.error || "İşlem tamamlanamadı.");
   return data;
 }
@@ -102,7 +117,7 @@ export default function SksPanel() {
   const [cTitle, setCTitle] = useState("");
   const [cUnit, setCUnit] = useState("TKH");
   const [cPeriod, setCPeriod] = useState("Günlük");
-  const [cTarget, setCTarget] = useState("4.0 - 5.0 bar");
+  const [cTarget, setCTarget] = useState("");
   const [cMeasured, setCMeasured] = useState("");
   const [cStatus, setCStatus] = useState("uygun");
 
@@ -110,7 +125,9 @@ export default function SksPanel() {
   const [wUnit, setWUnit] = useState("CTM");
   const [wBag, setWBag] = useState("");
   const [wWeight, setWWeight] = useState("");
-  const [wTemp, setWTemp] = useState("18");
+  const [wTemp, setWTemp] = useState("");
+  const [wPlace, setWPlace] = useState("konteyner");
+  const [wCapacity, setWCapacity] = useState(false);
 
   // Kalite dokümanı formu
   const [dCode, setDCode] = useState("");
@@ -160,14 +177,14 @@ export default function SksPanel() {
     };
   }, []);
 
-  async function mutate(body: Record<string, unknown>, okText: string, onSuccess?: () => void) {
+  async function mutate(body: Record<string, unknown>, okText: string | ((r: SaveResult) => string), onSuccess?: () => void) {
     setBusy(true);
     setFeedback(null);
     try {
-      await postSks(body);
+      const result = await postSks(body);
       onSuccess?.();
       await load();
-      setFeedback({ kind: "ok", text: okText });
+      setFeedback({ kind: "ok", text: typeof okText === "string" ? okText : okText(result) });
     } catch (err) {
       setFeedback({ kind: "error", text: err instanceof Error ? err.message : "İşlem reddedildi." });
     } finally {
@@ -194,16 +211,16 @@ export default function SksPanel() {
 
         <div className="sks-tabs" role="tablist" aria-label="SKS modülleri">
           <button type="button" role="tab" aria-selected={tab === "checks"} onClick={() => setTab("checks")}>
-            SKS Periyodik Kontroller ({data?.checks.length ?? 0})
+            SKS Periyodik Kontroller ({data?.totals.checks ?? 0})
           </button>
           <button type="button" role="tab" aria-selected={tab === "waste"} onClick={() => setTab("waste")}>
-            Tıbbi Atık &amp; 48s/7g Takip ({data?.waste.length ?? 0})
+            Tıbbi Atık &amp; 48s/7g Takip ({data?.totals.waste ?? 0})
           </button>
           <button type="button" role="tab" aria-selected={tab === "docs"} onClick={() => setTab("docs")}>
-            Kalite Dokümanları ({data?.documents.length ?? 0})
+            Kalite Dokümanları ({data?.totals.documents ?? 0})
           </button>
           <button type="button" role="tab" aria-selected={tab === "incidents"} onClick={() => setTab("incidents")}>
-            Olay, Şikâyet, HAP &amp; Malzeme ({data?.incidents.length ?? 0})
+            Olay, Şikâyet, HAP &amp; Malzeme ({data?.totals.incidents ?? 0})
           </button>
         </div>
 
@@ -227,7 +244,7 @@ export default function SksPanel() {
                       measuredValue: cMeasured,
                       status: cStatus,
                     },
-                    "Periyodik kontrol kaydedildi.",
+                    (r) => `${r.autoNonconforming ? "Ölçüm hedef dışında olduğu için sonuç “Uygunsuz” kaydedildi." : "Periyodik kontrol kaydedildi."}${r.incidentReference ? ` Kalite kaydı açıldı: ${r.incidentReference}.` : ""}`,
                     () => {
                       setCTitle("");
                       setCMeasured("");
@@ -237,7 +254,14 @@ export default function SksPanel() {
               >
                 <label className="sks-field">
                   Kategori
-                  <select value={cCat} onChange={(e) => setCCat(e.target.value)}>
+                  <select value={cCat} onChange={(e) => {
+                    const next = data?.categories.find((c) => c.code === e.target.value);
+                    setCCat(e.target.value);
+                    // Hedef kurum prosedüründen gelir: yalnız bu kategoride daha önce kaydedilmiş son hedef önerilir.
+                    setCTarget(data?.checks.find((c) => c.category === e.target.value)?.targetValue ?? "");
+                    setCMeasured("");
+                    if (next) { setCPeriod(next.period); setCUnit(next.unitCode); }
+                  }}>
                     {(data?.categories ?? []).map((c) => (
                       <option key={c.code} value={c.code}>{c.label}</option>
                     ))}
@@ -256,15 +280,12 @@ export default function SksPanel() {
                 <label className="sks-field">
                   Periyot
                   <select value={cPeriod} onChange={(e) => setCPeriod(e.target.value)}>
-                    <option>Günlük</option>
-                    <option>Haftalık</option>
-                    <option>Aylık</option>
-                    <option>3 Aylık</option>
+                    {(data?.periods ?? ["Günlük"]).map((p) => <option key={p}>{p}</option>)}
                   </select>
                 </label>
                 <label className="sks-field">
-                  Hedef Değer
-                  <input required value={cTarget} onChange={(e) => setCTarget(e.target.value)} />
+                  Hedef Değer (kurum prosedüründen)
+                  <input required placeholder={`Örn: en az … ${data?.categories.find((c) => c.code === cCat)?.unit ?? ""}`} value={cTarget} onChange={(e) => setCTarget(e.target.value)} />
                 </label>
                 <label className="sks-field">
                   Ölçülen Değer
@@ -303,7 +324,7 @@ export default function SksPanel() {
                       <span>Doğrulayan: <b>{c.verifiedByLabel ?? "Bekliyor"}</b></span>
                     </div>
                     {c.decisionReason && <small>Not: {c.decisionReason}</small>}
-                    {!c.verifiedByLabel && (
+                    {c.canVerify && (
                       <div className="sks-actions">
                         <input
                           placeholder="Doğrulama / ret gerekçesi"
@@ -349,13 +370,13 @@ export default function SksPanel() {
           <div className="sks-grid">
             <section className="sks-card">
               <h2>Tıbbi Atık Depolama Kaydı</h2>
-              <p className="sks-sub">Depo sıcaklığı ≤4°C ise 168 saat (7 gün), üzerindeyse 48 saat azami bekleme süresi otomatik hesaplanır.</p>
+              <p className="sks-sub">Azami süre 48 saattir. Yalnız geçici depoda, 4 °C ve altında ve depo kapasitesi uygunken 168 saat (7 gün) uygulanır.</p>
               <form
                 className="sks-form"
                 onSubmit={(e: FormEvent) => {
                   e.preventDefault();
                   void mutate(
-                    { action: "create-waste", unitCode: wUnit, bagTag: wBag, weightKg: Number(wWeight), storageTempC: Number(wTemp) },
+                    { action: "create-waste", unitCode: wUnit, bagTag: wBag, weightKg: Number(wWeight), storageTempC: wTemp, storagePlace: wPlace, capacityOk: wCapacity },
                     "Tıbbi atık kaydı oluşturuldu.",
                     () => {
                       setWBag("");
@@ -382,6 +403,17 @@ export default function SksPanel() {
                   Geçici Depo Sıcaklığı (°C)
                   <input required type="number" step="0.5" min="-20" max="50" value={wTemp} onChange={(e) => setWTemp(e.target.value)} />
                 </label>
+                <label className="sks-field">
+                  Saklama Yeri
+                  <select value={wPlace} onChange={(e) => setWPlace(e.target.value)}>
+                    <option value="konteyner">Konteyner</option>
+                    <option value="depo">Geçici atık deposu</option>
+                  </select>
+                </label>
+                {wPlace === "depo" && <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: "0.84rem" }}>
+                  <input type="checkbox" checked={wCapacity} onChange={(e) => setWCapacity(e.target.checked)} />
+                  Depo kapasitesi uygun
+                </label>}
                 <button type="submit" className="sks-btn primary" disabled={busy}>Depoya Al</button>
               </form>
             </section>
@@ -405,7 +437,7 @@ export default function SksPanel() {
                       <span>Kaydeden: <b>{w.recordedByLabel}</b></span>
                       {w.carrierManifest && <span>Alındı Belgesi: <b>{w.carrierManifest}</b></span>}
                     </div>
-                    {w.status !== "teslim_edildi" && (
+                    {w.canUpdate && (
                       <div className="sks-actions">
                         <input
                           placeholder="Lisanslı taşıyıcı alındı belgesi no"
@@ -425,6 +457,9 @@ export default function SksPanel() {
                         >
                           Teslim Et
                         </button>
+                        <input aria-label="Yeni depo sıcaklığı (°C)" type="number" step="0.5" placeholder="Yeni sıcaklık °C" value={rowUnit[w.reference] ?? ""} onChange={(e) => setRowUnit((p) => ({ ...p, [w.reference]: e.target.value }))} />
+                        <button type="button" className="sks-btn secondary" disabled={busy || !rowUnit[w.reference]} onClick={() => void mutate({ action: "update-waste", reference: w.reference, storageTempC: rowUnit[w.reference], storagePlace: w.storagePlace ?? "konteyner", capacityOk: w.capacityOk === true }, "Sıcaklık kaydedildi; azami süre yeniden hesaplandı.")}>Sıcaklığı güncelle</button>
+                        {w.maxHours === 168 && <button type="button" className="sks-btn secondary" disabled={busy} onClick={() => void mutate({ action: "update-waste", reference: w.reference, storageTempC: w.storageTempC, storagePlace: w.storagePlace, capacityOk: false }, "Depo dolu işaretlendi; azami süre 48 saate indi.")}>Depo doldu</button>}
                       </div>
                     )}
                   </article>
@@ -488,7 +523,7 @@ export default function SksPanel() {
                     <div className="sks-row-head">
                       <strong>{doc.docCode} (v{doc.version}) · {doc.title}</strong>
                       <span className={`sks-pill ${doc.status === "yayinda" ? "ok" : doc.status === "reddedildi" ? "bad" : "info"}`}>
-                        {doc.status}
+                        {STATUS_TEXT[doc.status] ?? doc.status}
                       </span>
                     </div>
                     <div className="sks-meta">
@@ -497,7 +532,7 @@ export default function SksPanel() {
                       <span>Onaylayan: <b>{doc.approvedByLabel ?? "—"}</b></span>
                     </div>
                     {doc.decisionReason && <small>Karar notu: {doc.decisionReason}</small>}
-                    {(doc.status === "taslak" || doc.status === "reddedildi") && (
+                    {doc.canSubmit && (
                       <div className="sks-actions">
                         <button
                           type="button"
@@ -509,7 +544,7 @@ export default function SksPanel() {
                         </button>
                       </div>
                     )}
-                    {doc.status === "onay_bekliyor" && (
+                    {doc.canApprove && (
                       <div className="sks-actions">
                         <input
                           placeholder="Onay notu / ret gerekçesi"
@@ -555,7 +590,7 @@ export default function SksPanel() {
           <div className="sks-grid">
             <section className="sks-card">
               <h2>Olay, Şikâyet, HAP &amp; Malzeme Bildirimi</h2>
-              <p className="sks-sub">Metinlerdeki kişisel kimlik/iletişim bilgileri kaydedilmeden önce otomatik maskelenir.</p>
+              <p className="sks-sub">Kişi adı, kimlik ve sağlık bilgisi yazmayın. Otomatik maskeleme yardımcıdır; her bilgiyi yakalayacağı garanti edilmez.</p>
               <form
                 className="sks-form"
                 onSubmit={(e: FormEvent) => {
@@ -600,9 +635,9 @@ export default function SksPanel() {
                 {data?.incidents.map((inc) => (
                   <article key={inc.reference} className="sks-row-card">
                     <div className="sks-row-head">
-                      <strong>{inc.reference} · {inc.kind}</strong>
+                      <strong>{inc.reference} · {inc.kindLabel}</strong>
                       <span className={`sks-pill ${inc.status === "kapandi" ? "ok" : inc.status === "dof_acildi" ? "warn" : "info"}`}>
-                        {inc.status}
+                        {STATUS_TEXT[inc.status] ?? inc.status}
                       </span>
                     </div>
                     <div>{inc.summary}</div>
@@ -612,39 +647,26 @@ export default function SksPanel() {
                       <span>Bildiren: <b>{inc.reporterLabel}</b></span>
                     </div>
                     {inc.decisionReason && <small>Karar / Aktarım Notu: {inc.decisionReason}</small>}
-                    {inc.status !== "kapandi" && (
+                    {inc.sourceRef && <small>Kaynak kayıt: {inc.sourceRef}</small>}
+                    {inc.rootCause && <small>Kök neden: {inc.rootCause} · Faaliyet: {inc.correctiveAction}</small>}
+                    {inc.allowedActions.length > 0 && (
                       <div className="sks-actions">
                         <input
-                          placeholder="Gerekçe / DÖF veya aktarım notu"
+                          aria-label={inc.allowedActions.includes("dof-done") ? "Kök neden" : "Gerekçe"}
+                          placeholder={inc.allowedActions.includes("dof-done") ? "Kök neden (en az 5 karakter)" : "Gerekçe (en az 5 karakter)"}
                           value={rowNote[inc.reference] ?? ""}
                           onChange={(e) => setRowNote((p) => ({ ...p, [inc.reference]: e.target.value }))}
                         />
-                        <button
-                          type="button"
-                          className="sks-btn info"
-                          disabled={busy}
-                          onClick={() =>
-                            void mutate(
-                              { action: "update-incident", reference: inc.reference, decision: "dof", reason: rowNote[inc.reference] || undefined },
-                              `${inc.reference} için DÖF açıldı.`,
-                            )
-                          }
-                        >
-                          Onayla / DÖF Aç
-                        </button>
-                        <button
-                          type="button"
-                          className="sks-btn danger"
-                          disabled={busy || (rowNote[inc.reference] ?? "").trim().length < 5}
-                          onClick={() =>
-                            void mutate(
-                              { action: "update-incident", reference: inc.reference, decision: "reject", reason: rowNote[inc.reference] },
-                              `${inc.reference} gerekçeyle reddedildi.`,
-                            )
-                          }
-                        >
-                          Gerekçeyle Reddet
-                        </button>
+                        {inc.allowedActions.includes("dof-done") && <>
+                          <input aria-label="Yapılan faaliyet" placeholder="Yapılan faaliyet" value={rowNote[`${inc.reference}:f`] ?? ""} onChange={(e) => setRowNote((p) => ({ ...p, [`${inc.reference}:f`]: e.target.value }))} />
+                          <button type="button" className="sks-btn info" disabled={busy || (rowNote[inc.reference] ?? "").trim().length < 5 || (rowNote[`${inc.reference}:f`] ?? "").trim().length < 5}
+                            onClick={() => void mutate({ action: "update-incident", reference: inc.reference, decision: "dof-done", rootCause: rowNote[inc.reference], correctiveAction: rowNote[`${inc.reference}:f`] }, "Faaliyet kaydedildi; etkinliğini başka bir yetkili doğrulayacak.")}>Faaliyet yapıldı</button>
+                        </>}
+                        {([["verify", "Etkinliği doğrula ve kapat", "info"], ["dof", inc.status === "dogrulama_bekliyor" ? "Yeterli değil, DÖF sürsün" : "DÖF aç", "info"], ["close", "Notla kapat", "secondary"], ["reject", "Gerekçeyle reddet", "danger"]] as const).filter(([k]) => inc.allowedActions.includes(k)).map(([k, label, tone]) => (
+                          <button key={k} type="button" className={`sks-btn ${tone}`} disabled={busy || (rowNote[inc.reference] ?? "").trim().length < 5}
+                            onClick={() => void mutate({ action: "update-incident", reference: inc.reference, decision: k, reason: rowNote[inc.reference] }, `${inc.reference}: işlem kaydedildi.`)}>{label}</button>
+                        ))}
+                        {inc.allowedActions.includes("transfer") && <>
                         <select
                           aria-label="Aktarılacak birim"
                           value={rowUnit[inc.reference] ?? ""}
@@ -674,6 +696,7 @@ export default function SksPanel() {
                         >
                           Birime Aktar
                         </button>
+                        </>}
                       </div>
                     )}
                   </article>

@@ -654,6 +654,9 @@ export const medicalWasteLogs = sqliteTable("medical_waste_logs", {
   recordedBy: text("recorded_by").notNull(),
   handedOverBy: text("handed_over_by"),
   handedOverAt: integer("handed_over_at", { mode: "timestamp_ms" }),
+  storagePlace: text("storage_place"),
+  capacityOk: integer("capacity_ok", { mode: "boolean" }),
+  tempCheckedAt: integer("temp_checked_at", { mode: "timestamp_ms" }),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 }, (table) => [index("medical_waste_logs_unit_status").on(table.unitCode, table.status)]);
 
@@ -683,8 +686,48 @@ export const qualityIncidents = sqliteTable("quality_incidents", {
   reporterEmail: text("reporter_email").notNull(),
   ownerUnit: text("owner_unit").notNull(),
   assignedTo: text("assigned_to"),
+  sourceRef: text("source_ref"),
+  rootCause: text("root_cause"),
+  correctiveAction: text("corrective_action"),
+  actionDueAt: integer("action_due_at", { mode: "timestamp_ms" }),
+  actionBy: text("action_by"),
   decisionReason: text("decision_reason"),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 }, (table) => [index("quality_incidents_unit_status").on(table.ownerUnit, table.status)]);
 
+
+// Süre hatırlatmaları: aynı eşik için bildirim bir kez üretilir.
+export const opsReminders = sqliteTable("ops_reminders", {
+  key: text("key").primaryKey(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+});
+
+// Renkli kod ekipleri (kurum ayarı); satır yoksa varsayılan ekip geçerlidir.
+export const colorCodeTeams = sqliteTable("color_code_teams", {
+  color: text("color").notNull(),
+  unitCode: text("unit_code").notNull(),
+  updatedBy: text("updated_by").notNull(),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+}, (table) => [primaryKey({ columns: [table.color, table.unitCode] })]);
+
+// Ön koşul tablosu (0012): koşul sağlanmadığında CHECK(ok=1) aynı batch'teki bütün yazımları geri aldırır. Satır kalmaz.
+export const simopsGuard = sqliteTable("simops_guard", { id: text("id").primaryKey(), ok: integer("ok").notNull() });
+
+// Renkli kodlar (0023).
+export const emergencyCodes = sqliteTable("emergency_codes", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  reference: text("reference").notNull(),
+  color: text("color").notNull(),
+  location: text("location").notNull(),
+  drill: integer("drill").notNull().default(0),
+  calledBy: text("called_by").notNull(),
+  calledAt: integer("called_at").notNull(),
+  ackedBy: text("acked_by"),
+  ackedAt: integer("acked_at"),
+  arrivedBy: text("arrived_by"),
+  arrivedAt: integer("arrived_at"),
+  closedBy: text("closed_by"),
+  closedAt: integer("closed_at"),
+  closeNote: text("close_note"),
+});
