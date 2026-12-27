@@ -21,6 +21,8 @@ async function env(options = {}) {
   return { sqlite, call, get, z, q, open };
 }
 const statuses = (rs) => rs.map((r) => r.status).sort();
+/** Tek kazanan. Kaybeden çakışmada 409, iş o sırada birimden çıktıysa 403 alır; 500 hiçbir durumda dönmez. */
+const oneWinner = (rs) => { const [win, lose] = statuses(rs); assert.equal(win, 200); assert.ok(lose === 409 || lose === 403, `kaybeden ${lose}`); };
 
 test("yarış: aynı işi aynı anda kabul edenlerden yalnız biri alır, zincirde tek kabul adımı kalır", async () => {
   const e = await env();
@@ -39,7 +41,7 @@ test("yarış: onay ile geri gönderme, aktarım ile ret aynı anda gelirse biri
     const a = await e.open(); await e.z({ action: "accept", reference: a }, "t1"); assert.equal((await e.z({ action: "complete", reference: a }, "t1")).body.chain.status, "onay_bekliyor");
     assert.deepEqual(statuses(await Promise.all([e.z({ action: "approve", reference: a }, "t2"), e.z({ action: "rework", reference: a, reason: "Kapı hâlâ takılıyor" }, "t3")])), [200, 409]);
     const b = await e.open(); await e.z({ action: "accept", reference: b }, "t1");
-    assert.deepEqual(statuses(await Promise.all([e.z({ action: "transfer", reference: b, nextUnitCode: "BMD", reason: "Sensör incelemesi" }, "t1"), e.z({ action: "reject", reference: b, reason: "Kayıt mükerrer açılmış" }, "t2")])), [200, 409]);
+    oneWinner(await Promise.all([e.z({ action: "transfer", reference: b, nextUnitCode: "BMD", reason: "Sensör incelemesi" }, "t1"), e.z({ action: "reject", reference: b, reason: "Kayıt mükerrer açılmış" }, "t2")]));
     const audits = e.sqlite.prepare("SELECT count(*) n FROM audit_logs WHERE resource=?").get(b).n;
     assert.equal(audits, 3, "kaybeden işlem denetim satırı bırakmaz");
     e.sqlite.exec("DELETE FROM rate_limit_counters");
@@ -147,7 +149,7 @@ test("onay aktarımı yarışı: kazanan tek işlemdir; kaybeden talebi başka b
   for (let n = 0; n < 8; n++) {
     seed(n);
     const [a, t] = await Promise.all([p({ reference: `O${n}`, decision: "approve" }, "t2"), p({ reference: `O${n}`, decision: "transfer", targetUnitCode: "BMD" }, "t3")]);
-    assert.deepEqual([a.status, t.status].sort(), [200, 409]);
+    oneWinner([a, t]);
     const units = [e.sqlite.prepare("SELECT unit_code u FROM tickets WHERE reference=?").get(`T${n}`).u, e.sqlite.prepare("SELECT unit_code u FROM approvals WHERE reference=?").get(`O${n}`).u];
     assert.equal(units[0], units[1]); assert.equal(units[0], a.status === 200 ? "TKH" : "BMD");
     assert.equal(e.sqlite.prepare("SELECT count(*) n FROM ticket_events WHERE ticket_reference=?").get(`T${n}`).n, 1);

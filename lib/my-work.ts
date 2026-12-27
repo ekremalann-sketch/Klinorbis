@@ -2,7 +2,7 @@
 // Sahiplik sunucuda korunur: başkasının kabul ettiği iş devralınamaz, başlatılamaz, tamamlanamaz. Devir, hedef kişi
 // kabul edene kadar eski sahipliği değiştirmez. Akış adımlarında tamamlama mevcut kurallarla (completeStep: birim,
 // görevler ayrılığı, klinik onay) yapılır; bu katman kuralları gevşetmez, yalnız sahiplik ekler.
-import { and, desc, eq, inArray, isNull, notInArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, notInArray, or } from "drizzle-orm";
 import type { getDb } from "../db";
 import { faultReports, operationalTasks, playbookRuns, playbookSteps, staffAccounts, staffShifts, taskHandoffs, unitMemberships } from "../db/schema";
 import { auditStatements } from "./audit";
