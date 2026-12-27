@@ -287,3 +287,11 @@
     grid-template-columns: 1fr;
   }
 }
+
+.sks-pager {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}

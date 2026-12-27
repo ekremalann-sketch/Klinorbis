@@ -1,5 +1,4 @@
 "use client";
-import { PhonePush } from "./phone-push";
 import { LayoutDashboard, ListTodo, Building2, GitBranch, Inbox, Route, ClipboardList, CalendarDays, UserRoundX, Phone, CheckCheck, Bot, Workflow, FlaskConical, ArrowLeftRight, Plug, PanelsTopLeft, Users, ChartColumn, ShieldCheck, Shield, ScrollText, type LucideIcon } from "lucide-react";
 import ExportMenu from "./export-menu";
 
@@ -13,7 +12,7 @@ import { FhirValidator, OperationsForms } from "./operations-forms";
 import { workspaceContentKey } from "../lib/workspace-content";
 import { filterInboxTasks } from "../lib/inbox";
 import { ScreenHelpBox } from "./screen-help-box";
-import { bMenu, SETTINGS_LINKS } from "../lib/b-menu";
+import { bMenu } from "../lib/b-menu";
 
 import {
   lazy,
@@ -23,12 +22,13 @@ import {
   startTransition,
   useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState,
 } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import CorporateShell from "./corporate-shell";
+import { OperationsReport } from "./operations-report";
 import { chatGPTSignInPath, chatGPTSignOutPath } from "./auth-paths";
 import { FormDialog } from "./work-ui";
 
@@ -595,10 +595,6 @@ export default function Dashboard({
   const [security, setSecurity] = useState<SecurityStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [menu, setMenu] = useState(false);
-  const [bell, setBell] = useState(false);
-  // Kişiye özel bildirimler (iş atandı, gecikme yükseltmesi): /api/notifications'tan dakikada bir alınır.
-  const [personal, setPersonal] = useState<{ items: PersonalNotice[]; unread: number }>({ items: [], unread: 0 });
   const [dialog, setDialog] = useState<DialogKind>(null);
   const [query, setQuery] = useState("");
   // Rol önizlemesi: operasyon yöneticisi "hekim / çağrı görevlisi … bu ekranı nasıl görüyor?" diye bakabilir.
@@ -635,8 +631,6 @@ export default function Dashboard({
       viewRef.current = view;
       setViewState(view);
       setReferenceState(reference);
-      setMenu(false);
-      setBell(false);
       // Aynı ekranda kayıt seçmek sayfayı kaydırmaz; başka ekrana geçince başa dönülür ve önceki ekranın
       // arama/filtre metni yeni ekrana taşınmaz.
       if (!sameView) { window.scrollTo({ top: 0 }); setQuery(""); }
@@ -677,16 +671,7 @@ export default function Dashboard({
     return () => window.removeEventListener("klinorbis:refresh", onRefresh);
   }, []);
   useEffect(() => { document.title = `${titles[initialView] ?? "Klinorbis"} | Klinorbis`; }, [initialView]);
-  // Rol ana ekranı: /merkez (eski adres) ilk açılışta rolün ana ekranına yönlendirilir (geçmişe yeni kayıt eklemeden).
-  // Menüden bilerek "Operasyon" açılırsa yönlendirme yapılmaz.
-  const homeRedirected = useRef(false);
   const [opsDetail, setOpsDetail] = useState(false);
-  useEffect(() => {
-    if (!snapshot || homeRedirected.current) return;
-    homeRedirected.current = true;
-    const home = ROLE_VIEWS[menuRoleOf(snapshot.identity.role, snapshot.identity.unitCodes)]?.[0];
-    if (viewRef.current === "dashboard" && !initialReference && home && home !== "dashboard") navigate(home, undefined, true);
-  }, [snapshot, navigate, initialReference]);
 
   useEffect(()=>{if(!initialReference||!["calls","requests","inbox","appointments"].includes(initialView))return;const controller=new AbortController();void fetch("/api/read-events",{method:"POST",headers:{"content-type":"application/json","x-klinorbis-request":"browser"},body:JSON.stringify({kind:initialView==="calls"?"call":"ticket",reference:initialReference}),signal:controller.signal}).catch(()=>{});return()=>controller.abort();},[initialReference,initialView]);
 
@@ -853,55 +838,6 @@ export default function Dashboard({
     };
   }, [refresh, refreshSecurity]);
   useEffect(() => { if (initialView !== "security" && initialView !== "privacy") return; const t = window.setTimeout(() => void refreshSecurity(), 0); return () => window.clearTimeout(t); }, [initialView, refreshSecurity]);
-
-  const loadPersonal = useCallback(async () => {
-    try {
-      const response = await fetch("/api/notifications", { cache: "no-store" });
-      if (response.ok) setPersonal(await response.json() as { items: PersonalNotice[]; unread: number });
-    } catch { /* bildirim alınamazsa panel çalışmaya devam eder */ }
-  }, []);
-  useEffect(() => {
-    if (!snapshot?.identity.email) return;
-    const first = window.setTimeout(() => void loadPersonal(), 1500);
-    const timer = window.setInterval(() => { if (document.visibilityState === "visible") void loadPersonal(); }, 60_000);
-    return () => { window.clearTimeout(first); window.clearInterval(timer); };
-  }, [snapshot?.identity.email, loadPersonal]);
-  const readPersonal = useCallback(async (ids: number[] | "all") => {
-    setPersonal((current) => ({ unread: ids === "all" ? 0 : Math.max(0, current.unread - current.items.filter((n) => ids.includes(n.id) && !n.readAt).length), items: current.items.map((n) => (ids === "all" || ids.includes(n.id) ? { ...n, readAt: n.readAt ?? Date.now() } : n)) }));
-    await fetch("/api/notifications", { method: "POST", headers: { "content-type": "application/json", "x-klinorbis-request": "browser" }, body: JSON.stringify(ids === "all" ? { action: "read.all" } : { action: "read", ids }) }).catch(() => undefined);
-  }, []);
-
-  const notices = useMemo(() => {
-    if (!snapshot) return [];
-    const mine = personal.items.slice(0, 10).map((n) => ({
-      id: `n${n.id}`, personalId: n.id, unread: !n.readAt, kind: n.kind,
-      title: n.title, detail: n.detail, time: formatTime(n.createdAt), path: n.path, urgent: n.kind === "escalation",
-    }));
-    const pendingApprovals = snapshot.approvals
-      .filter((approval) => approval.status === "pending")
-      .map((approval) => ({
-        id: approval.reference,
-        title: "İnsan onayı bekleniyor",
-        detail: `${approval.reference} · ${unitName(snapshot, approval.unitCode)}`,
-        time: formatTime(approval.createdAt),
-        path: approval.ticketReference
-          ? `/requests/${approval.ticketReference}`
-          : approval.callReference ? `/calls/${approval.callReference}` : "/approvals",
-        urgent: Boolean(snapshot.tickets.find(t => t.reference === approval.ticketReference)?.priority === "Acil"),
-      }));
-    const queuedTasks = snapshot.tasks
-      .filter((task) => task.status === "queued")
-      .slice(0, 8)
-      .map((task) => ({
-        id: task.reference,
-        title: `${task.assignedRole} kuyruğunda yeni görev`,
-        detail: `${task.reference} · ${unitName(snapshot, task.unitCode)}`,
-        time: formatTime(task.updatedAt),
-        path: taskPath(task),
-        urgent: task.priority === "Acil",
-      }));
-    return [...mine, ...pendingApprovals, ...queuedTasks].slice(0, 16);
-  }, [snapshot, personal.items]);
 
   async function secureMutation<T extends ApiError>(
     url: string,
@@ -1151,6 +1087,14 @@ export default function Dashboard({
   const realRole = snapshot.identity.role;
   const effectiveRole = realRole === "operations_manager" && previewRole ? previewRole : realRole;
   const menuRole = previewRole && realRole === "operations_manager" ? previewRole : menuRoleOf(realRole, snapshot.identity.unitCodes);
+  // Mobil hızlı geçiş: rolün menüsündeki panel ekranlarının ilk dördü.
+  const quickViews = [...new Set(bMenu(menuRole, previewRole ? [] : snapshot.identity.unitRoles).flatMap((entry) => (entry.view ? [entry.view as View] : [])))].slice(0, 4);
+  // Kabuk menüsündeki panel ekranları sayfa yeniden yüklenmeden açılır; diğer ekranlara normal gezinti yapılır.
+  const openInPanel = (href: string) => {
+    if (href.includes("#") || !Object.values(viewPaths).includes(`/${href.replace(/^\//, "").split(/[/?]/)[0]}`)) return false;
+    go(href);
+    return true;
+  };
   const selectedTicket =
     initialReference &&
     ["requests", "inbox", "appointments"].includes(initialView)
@@ -1166,127 +1110,27 @@ export default function Dashboard({
       : undefined;
 
   return (
-    <main className="shell">
-      {menu && (
-        <button
-          className="menu-scrim"
-          aria-label="Menüyü kapat"
-          onClick={() => setMenu(false)}
-        />
-      )}
-      <aside className={`sidebar ${menu ? "open" : ""}`}>
-        <div className="brand">
-          <span className="brand-mark">K</span>
-          <div>
-            <b>KLINORBIS</b>
-            <small>Hastane operasyonları</small>
-          </div>
+    <CorporateShell activePath={viewPaths[initialView]} moduleTitle={titles[initialView]}
+      previewActor={previewRole && realRole === "operations_manager" ? { role: previewRole === "unit_staff" ? "call_agent" : previewRole, unitCodes: previewRole === "call_agent" ? ["CAG"] : ["DHL"] } : null}
+      onNavigate={openInPanel}
+      tools={realRole === "operations_manager" ? (
+        <label className="preview-select">
+          <span className="sr-only">Rol gözünden önizle</span>
+          <select value={previewRole ?? ""} onChange={(event) => { const role = event.target.value || null; setPreviewRole(role); const home = role ? ROLE_VIEWS[role]?.[0] : "dashboard"; if (home) navigate(home); }} aria-label="Rol gözünden önizle">
+            <option value="">Kendi görünümüm</option>
+            {Object.entries(roleNames).filter(([key]) => key !== "operations_manager").map(([key, label]) => <option key={key} value={key}>{label} gözünden</option>)}
+            <option value="unit_staff">Birim görevlisi (temizlik, transport…) gözünden</option>
+          </select>
+        </label>
+      ) : null}>
+      <main className="content">
+        <div className="cs-page-head">
+          <h1>{titles[initialView]}</h1>
+          <p>
+            {snapshot.identity.canSeeAllUnits ? "Tüm hastane operasyon kapsamı" : `${snapshot.identity.unitCodes.length} yetkili birim`}{" "}
+            · {error ? "Eşitleme başarısız" : lastSyncedAt ? `Son güncelleme · ${Math.max(0, Math.floor((clockNow - lastSyncedAt) / 1000))} sn önce` : "Güncelleniyor…"}
+          </p>
         </div>
-        <nav>
-          {/* K14: menü B listesindeki ekranlardır (lib/b-menu.ts); ürün dışı ekranlar menüde yok. */}
-          {bMenu(menuRole, previewRole ? [] : snapshot.identity.unitRoles).map((item, index) => {
-            const active = item.view ? initialView === item.view : false;
-            const badge = item.view === "capacity" ? snapshot.approvals.filter((approval) => approval.status === "pending").length : 0;
-            return (
-              <span key={item.key}>
-                {index === 0 && <p>BENİM İŞİM</p>}
-                {item.href ? (
-                  <Link className="nav-link" href={item.href}>{item.label}</Link>
-                ) : (
-                  <button className={active ? "active" : ""} onClick={() => navigate(item.view as View)}>
-                    {item.label}
-                    {badge > 0 && <i>{badge}</i>}
-                  </button>
-                )}
-              </span>
-            );
-          })}
-          {SETTINGS_LINKS[menuRole] && (
-            <details className="nav-settings" open={SETTINGS_LINKS[menuRole].some((link) => link.view === initialView)}>
-              <summary>Yönetim ve ayarlar</summary>
-              {SETTINGS_LINKS[menuRole].map((link) => (
-                <button key={link.view} type="button" className={initialView === link.view ? "active" : ""} onClick={() => navigate(link.view as View)}>{link.label}</button>
-              ))}
-            </details>
-          )}
-          <div className="nav-modules" aria-label="Kurumsal modüller">
-            <p>KURUMSAL MODÜLLER</p>
-            <Link className="nav-link" href="/izleme">Süreç İzleme</Link>
-            <Link className="nav-link" href="/sks-kalite">SKS &amp; Kalite</Link>
-            <Link className="nav-link" href="/varliklar">Varlık &amp; Cihaz</Link>
-            <Link className="nav-link" href="/kodlar">Renkli Kodlar</Link>
-            <Link className="nav-link" href="/yatak">Yatak &amp; Temizlik</Link>
-          </div>
-        </nav>
-        <div className="system">
-          <span className={`pulse ${error ? "off" : ""}`} />
-          <div>
-            <b>{error ? "Güncelleme bekleniyor" : "Güncel"}</b>
-            <small>Son eşitleme {formatTime(snapshot.generatedAt)}</small>
-          </div>
-        </div>
-      </aside>
-      <section className="content">
-        <header>
-          <div className="header-title">
-            <button
-              aria-label="Menüyü aç"
-              className="mobile-menu"
-              onClick={() => setMenu(!menu)}
-            >
-              ☰
-            </button>
-            <div>
-              <h1>{titles[initialView]}</h1>
-              <p>
-                {snapshot.identity.canSeeAllUnits
-                  ? "Tüm hastane operasyon kapsamı"
-                  : `${snapshot.identity.unitCodes.length} yetkili birim`}{" "}
-                · {error ? "Eşitleme başarısız" : lastSyncedAt ? `Son güncelleme · ${Math.max(0, Math.floor((clockNow - lastSyncedAt) / 1000))} sn önce` : "Güncelleniyor…"}
-              </p>
-            </div>
-          </div>
-          <div className="header-actions">
-            {/* Yinelenen "Çıkış yap" kaldırıldı; tek çıkış bağlantısı zilin yanında. */}
-            {realRole === "operations_manager" && (
-              <label className="preview-select">
-                <span className="sr-only">Rol gözünden önizle</span>
-                <select value={previewRole ?? ""} onChange={(event) => { const role = event.target.value || null; setPreviewRole(role); const home = role ? ROLE_VIEWS[role]?.[0] : "dashboard"; if (home) navigate(home); }} aria-label="Rol gözünden önizle">
-                  <option value="">Kendi görünümüm</option>
-                  {Object.entries(roleNames).filter(([key]) => key !== "operations_manager").map(([key, label]) => <option key={key} value={key}>{label} gözünden</option>)}
-                  <option value="unit_staff">Birim görevlisi (temizlik, transport…) gözünden</option>
-                </select>
-              </label>
-            )}
-            <div className="identity-chip">
-              <span className="avatar" aria-hidden="true">{initials(snapshot.identity.label)}</span>
-              <div>
-                <b>{snapshot.identity.label}</b>
-                <small>
-                  {roleNames[snapshot.identity.role] || snapshot.identity.role}
-                </small>
-              </div>
-            </div>
-            <button
-              className="bell"
-              aria-label="Bildirim merkezini aç"
-              onClick={() => setBell(!bell)}
-            >
-              <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" /><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" /></svg>{(personal.unread + notices.filter((n) => !("personalId" in n)).length) > 0 && <i>{Math.min(99, personal.unread + notices.filter((n) => !("personalId" in n)).length)}</i>}
-            </button>
-            {/* Paylaşılan bilgisayarlarda oturumu kapatmak için; üst belge gezintisi gerekir. */}
-            <a className="secondary logout-link" href={chatGPTSignOutPath("/")} target="_top">Çıkış yap</a>
-            {bell && (
-              <NotificationPanel
-                notices={notices}
-                open={go}
-                close={() => setBell(false)}
-                markRead={(ids) => void readPersonal(ids)}
-                unread={personal.unread}
-              />
-            )}
-          </div>
-        </header>
         {snapshot.features?.profileNotice && <details className="profile-banner"><summary>Demo ortamı: yalnız kurgusal veri girin.</summary><p>{snapshot.features.profileNotice}</p></details>}
         {previewRole && realRole === "operations_manager" && (
           <div className="preview-banner" role="status">
@@ -1425,6 +1269,7 @@ export default function Dashboard({
             />
           ))}
         {initialView === "staff" && <StaffWorkspace snapshot={snapshot} />}
+        {initialView === "reports" && <Suspense fallback={<ScreenLoading />}><OperationsReport /></Suspense>}
         {initialView === "reports" && <ReportsWorkspace snapshot={snapshot} />}
         {initialView === "privacy" && <><Link className="primary" href="/data-governance">İlgili kişi başvuruları ve saklama politikaları →</Link><PrivacyWorkspace security={security} /></>}
         {initialView === "security" && <p className="sm-muted">Otomasyonu durdurma/başlatma kontrolü yalnız <Link href="/automation">Otomasyon</Link> ekranındadır.</p>}
@@ -1436,10 +1281,10 @@ export default function Dashboard({
           />
         )}
         {initialView === "audit" && <AuditWorkspace audit={snapshot.audit} />}
-      </section>
+      </main>
       {/* Mobil alt çubuk: rolün ilk 4 ekranı (+ yazma yetkisi olan rollerde "Yeni talep"). */}
       <nav className="mobile-bottom" aria-label="Hızlı geçiş">
-        {(ROLE_VIEWS[menuRole] ?? ["dashboard", "inbox", "calls", "approvals"]).slice(0, 4).map((view, index) => (
+        {quickViews.map((view, index) => (
           <Fragment key={view}>
             {index === 2 && ["operations_manager", "unit_manager", "clinician", "call_agent"].includes(effectiveRole) && (
               <button className="mobile-create" aria-label="Yeni talep" onClick={() => setDialog("ticket")}><span>＋</span></button>
@@ -1472,7 +1317,7 @@ export default function Dashboard({
           submit={submitDialog}
         />
       )}
-    </main>
+    </CorporateShell>
   );
 }
 
@@ -1517,7 +1362,7 @@ function Stat({
       <div>
         <strong>{value}</strong>
         <p>{label}</p>
-        <small>{sub || "Kalıcı sunucu kaydı"}</small>
+        {sub && <small>{sub}</small>}
       </div>
     </article>
   );
@@ -1552,83 +1397,6 @@ function ReceiptBar({
     </div>
   );
 }
-type PersonalNotice = { id: number; kind: string; title: string; detail: string; path: string; createdAt: DateValue; readAt: DateValue };
-function NotificationPanel({
-  notices,
-  open,
-  close,
-  markRead,
-  unread,
-}: {
-  notices: Array<{
-    id: string;
-    title: string;
-    detail: string;
-    time: string;
-    path: string;
-    urgent: boolean;
-    personalId?: number;
-    unread?: boolean;
-    kind?: string;
-  }>;
-  open: (path: string) => void;
-  close: () => void;
-  markRead: (ids: number[] | "all") => void;
-  unread: number;
-}) {
-  const ref = useRef<HTMLDivElement>(null);
-  // Dışarı dokununca veya Esc'ye basınca kapanır (önceden yalnız × ile kapanıyordu).
-  useEffect(() => {
-    const onDown = (event: PointerEvent) => {
-      const target = event.target as HTMLElement;
-      if (ref.current?.contains(target) || target.closest?.(".bell")) return;
-      close();
-    };
-    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") close(); };
-    document.addEventListener("pointerdown", onDown, true);
-    window.addEventListener("keydown", onKey);
-    return () => { document.removeEventListener("pointerdown", onDown, true); window.removeEventListener("keydown", onKey); };
-  }, [close]);
-  return (
-    <div className="notification-pop" ref={ref} role="dialog" aria-label="İşlem bildirimleri">
-      <div className="pop-head">
-        <div>
-          <b>İşlem bildirimleri</b>
-          <small>Her bildirim doğrudan ilgili kayda gider</small>
-        </div>
-        <button onClick={close}>×</button>
-      </div>
-      {notices.length ? (
-        notices.map((notice) => (
-          <button
-            key={notice.id}
-            className={notice.unread ? "unread" : undefined}
-            onClick={() => {
-              if (notice.personalId && notice.unread) markRead([notice.personalId]);
-              close();
-              open(notice.path);
-            }}
-          >
-            <i className={notice.kind === "escalation" ? "escalation" : notice.urgent ? "urgent" : "task"} />
-            <span>
-              <b>{notice.title}</b>
-              <small>{notice.detail}</small>
-            </span>
-            <time>{notice.time}</time>
-          </button>
-        ))
-      ) : (
-        <div className="empty">Bekleyen bildirim yok.</div>
-      )}
-      <div className="pop-foot">
-        {unread > 0 && <button type="button" className="pop-mark" onClick={() => markRead("all")}>Tümünü okundu say ({unread})</button>}
-        <span>Size atanan işler, gecikme yükseltmeleri, onaylar ve kuyruktaki görevler.</span>
-      </div>
-      <PhonePush />
-    </div>
-  );
-}
-
 function ControlRibbon({ snapshot, navigate, currentView, role }: { snapshot: Snapshot; navigate:(view:View,reference?:string)=>void; currentView:View; role?:string }) {
  const allowed=ROLE_VIEWS[role ?? snapshot.identity.role];
  const items=attentionItems(snapshot).filter(item=>!allowed||allowed.includes(item.view as View));
@@ -1638,10 +1406,6 @@ function ControlRibbon({ snapshot, navigate, currentView, role }: { snapshot: Sn
  })}</section>;
 }
 
-function initials(label: string) {
-  const parts = label.replace(/[^\p{L}\s]/gu, " ").trim().split(/\s+/).filter(Boolean);
-  return (parts.slice(0, 2).map((part) => part[0]).join("") || "K").toLocaleUpperCase("tr-TR");
-}
 
 // Hekim ana ekranı: kararını bekleyen onaylar, biriminin açık işleri, vardiyası ve hekim yokluğu bildirimi.
 // Sistem tanı veya tedavi önerisi üretmez; hekim yalnız operasyonel kararları (onay/ret) verir.
@@ -2463,7 +2227,7 @@ function CallsWorkspace({
           <div className="panel-head">
             <div>
               <h3>Görüşme oturumları</h3>
-              <p>Kalıcı sunucu kaydı · otomatik yenilenir</p>
+              <p>Kendiliğinden yenilenir</p>
             </div>
             <div className="call-live-counts">
               <span className="live"><i /> {snapshot.calls.filter((call) => ["ringing", "active", "human_handoff"].includes(call.status) && !call.training).length} GERÇEK</span>
@@ -3403,11 +3167,11 @@ function ReportsWorkspace({ snapshot }: { snapshot: Snapshot }) {
           })}
         </section>
         <section className="panel insight">
-          <h3>Rapor görevlendirme ve veri kaynağı</h3>
-          <p><b>Kapasite:</b> capacity_snapshots; personelli toplamdan dolu, rezerve, bloke ve temizlik düşülür.</p>
-          <p><b>Sevk:</b> transfer_requests; kabul, ret, alternatif hedef ve karar gerekçesi.</p>
-          <p><b>Vardiya:</b> staff_shifts; hastane, birim, vardiya ve devir durumu.</p>
-          <p><b>Otomasyon:</b> workflow_jobs, retry, karantina ve audit olayları.</p>
+          <h3>Verinin kaynağı</h3>
+          <p><b>Kapasite:</b> Yatak panosu; personelli toplamdan dolu, ayrılmış, engelli ve temizlikteki yataklar düşülür.</p>
+          <p><b>Sevk:</b> Transfer talepleri; kabul, ret, alternatif hedef ve karar gerekçesi.</p>
+          <p><b>Vardiya:</b> Vardiya planı; hastane, birim, vardiya ve devir durumu.</p>
+          <p><b>Otomasyon:</b> Zamanlanmış işler, yeniden denemeler ve denetim kayıtları.</p>
           <p><b>Kapsam:</b> Atanmış rol ve birim üyeliği; CSV dışa aktarma işlem geçmişine yazılır.</p>
         </section>
       </div>

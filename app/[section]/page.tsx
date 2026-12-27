@@ -1,6 +1,7 @@
 import { requireChatGPTUser } from "../chatgpt-auth";
 import { notFound } from "next/navigation";
 import Dashboard, { type View } from "../dashboard";
+import { openRoleScreen } from "../screen-access";
 
 export const dynamic = "force-dynamic";
 
@@ -47,5 +48,6 @@ export const metadata = privateMeta;
 
 async function AuthenticatedSection({ section, path }: { section: View; path: string }) {
   await requireChatGPTUser(path);
+  await openRoleScreen(path);
   return <Dashboard initialView={section} />;
 }

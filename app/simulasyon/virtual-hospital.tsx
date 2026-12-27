@@ -1,4 +1,5 @@
 'use client';
+import CorporateShell from '../corporate-shell';
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { DEFAULT_SIM_SETTINGS, SIM_LABEL, SIM_STAFF, SIM_UNITS, simTime, type SimSettings, type SimState, type simulationMetrics } from '../../lib/virtual-hospital';
@@ -29,9 +30,9 @@ export default function VirtualHospital(){
   const report={label:SIM_LABEL,generatedAt:new Date().toISOString(),settings:snapshot.state.settings,metrics:snapshot.metrics,events:snapshot.state.events,simulationAudit:snapshot.audit,method:'Yalnız tamamlanan kurgusal olaylar karşılaştırılır. Telefon ve işlem süreleri varsayımdır. Klinik kararlar kurgusal rollerce canlandırılır. Gerçek SMS/HBYS bağlantısı yoktur.'};
   const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='Klinorbis-SIMULASYON-raporu.json';a.click();URL.revokeObjectURL(url);
  }
- return <main className="sim-shell">
+ return <CorporateShell activePath="/simulasyon" moduleTitle="Eğitim simülasyonu"><main className="sim-shell">
   <div className="sim-banner" role="note">{SIM_LABEL}</div>
-  <header className="sim-header"><div><Link href="/merkez">← Operasyon Merkezi</Link> · <Link href="/simulation">Maliyet ve zaman karşılaştırması</Link><p className="sim-eyebrow">KLINORBIS / SANAL PİLOT</p><h1>Sanal Hastane Simülasyonu</h1><p>İki kampüs, kurgusal ekipler, gerçek kurallar. Telefon ve tıklama yükünü aynı olaylar üzerinden karşılaştırın.</p></div><span className={'sim-status '+(running?'sim-live':'')}>{snapshot?.emergencyStopped?'Acil durdurma etkin':running?'Kurgusal gün çalışıyor':state?.status==='completed'?'Senaryo tamamlandı':state?'Durduruldu':snapshot?'Başlamadı':'Yükleniyor…'}</span></header>
+  <header className="sim-header"><div><Link href="/simulation">Maliyet ve zaman karşılaştırması</Link><p className="sim-eyebrow">KLINORBIS / SANAL PİLOT</p><h1>Sanal Hastane Simülasyonu</h1><p>İki kampüs, kurgusal ekipler, gerçek kurallar. Telefon ve tıklama yükünü aynı olaylar üzerinden karşılaştırın.</p></div><span className={'sim-status '+(running?'sim-live':'')}>{snapshot?.emergencyStopped?'Acil durdurma etkin':running?'Kurgusal gün çalışıyor':state?.status==='completed'?'Senaryo tamamlandı':state?'Durduruldu':snapshot?'Başlamadı':'Yükleniyor…'}</span></header>
   {error&&<div className="sim-error" role="alert">{error} <button onClick={()=>void request()}>Yeniden dene</button></div>}
   <section className="sim-card"><div className="sim-section-head"><h2>Pilot kontrolü</h2><span>Yalnız operasyon yöneticisi · Canlı kayıtlardan ayrı</span></div>
    <div className="sim-settings">
@@ -65,5 +66,5 @@ export default function VirtualHospital(){
   </>}
   {(!state||tab==='Kapsam')&&<section className="sim-card"><h2>Ne çalışıyor, ne varsayılıyor?</h2><ul className="sim-scope"><li><b>Simülasyonda çalışır:</b> saat bazlı olay üretimi, mevcut akış tanımları, birim yönlendirme ve 30 randevu için mevcut planlayıcı.</li><li><b>Simülasyonda canlandırılır:</b> kurgusal personel onayları, vardiya devri, iki eşikli süre aşımı, koşulsuz zincirin önlenmesi ve yatak hareketleri.</li><li><b>Entegrasyon gerektirir:</b> gerçek SMS/WhatsApp, HBYS randevu güncellemesi, canlı yatak akışı, hastane SSO bağlantısı. Buradaki bağlı senaryo yalnız varsayımdır.</li><li><b>Karar sınırı:</b> klinik sonuç, yoğun bakım ve güvenlik olayları kurgusal yetkili role bırakılır. Simülasyon gerçek acil çağrı veya klinik karar sistemi değildir.</li></ul></section>}
   <footer className="sim-banner">{SIM_LABEL}</footer>
- </main>;
+ </main></CorporateShell>;
 }

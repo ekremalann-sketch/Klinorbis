@@ -7,8 +7,10 @@ import {
   OPERATIONAL_AUTOMATION_CHAINS,
   type FlowEfficiencyKpis,
 } from "../../lib/flow-analytics";
+import { chainPathOf } from "../../lib/chain-path";
 import type { GuidedIntakeSuggestion, IntakeChannel } from "../../lib/guided-intake";
 import CorporateShell from "../corporate-shell";
+import { useQueryParam } from "../use-query";
 import "./izleme.css";
 
 type IntakeSnapshot = {
@@ -78,6 +80,10 @@ async function postIntake(body: Record<string, unknown>) {
 
 export default function ChainTracker() {
   const [snap, setSnap] = useState<IntakeSnapshot | null>(null);
+  // Bildirimden gelen bağlantı (/izleme?kayit=…) ilgili kaydı açar; süzgeç temizlenene kadar yalnız o kayıt listelenir.
+  const linkedRef = useQueryParam("kayit");
+  const [showAll, setShowAll] = useState(false);
+  const onlyRef = showAll ? "" : linkedRef;
   const [selectedRef, setSelectedRef] = useState<string>("");
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [channelFilter, setChannelFilter] = useState<string>("all");
@@ -105,6 +111,7 @@ export default function ChainTracker() {
       if (statusFilter !== "all") qs.set("status", statusFilter);
       if (channelFilter !== "all") qs.set("channel", channelFilter);
       if (page > 1) qs.set("page", String(page));
+      if (onlyRef) qs.set("kayit", onlyRef);
       const res = await fetch(`/api/intake?${qs.toString()}`, { cache: "no-store" });
       const data = (await res.json()) as IntakeSnapshot & { error?: string };
       if (!res.ok) throw new Error(data.error || "Veri alınamadı.");
@@ -117,7 +124,7 @@ export default function ChainTracker() {
     } catch (err) {
       setFeedback({ kind: "error", text: err instanceof Error ? err.message : "Bağlantı hatası." });
     }
-  }, [statusFilter, channelFilter, page]);
+  }, [statusFilter, channelFilter, page, onlyRef]);
 
   useEffect(() => {
     let active = true;
@@ -125,6 +132,7 @@ export default function ChainTracker() {
     if (statusFilter !== "all") qs.set("status", statusFilter);
     if (channelFilter !== "all") qs.set("channel", channelFilter);
     if (page > 1) qs.set("page", String(page));
+    if (onlyRef) qs.set("kayit", onlyRef);
     fetch(`/api/intake?${qs.toString()}`, { cache: "no-store" })
       .then((res) => res.json().then((data) => ({ ok: res.ok, data: data as IntakeSnapshot & { error?: string } })))
       .then(({ ok, data }) => {
@@ -146,7 +154,7 @@ export default function ChainTracker() {
     return () => {
       active = false;
     };
-  }, [statusFilter, channelFilter, page]);
+  }, [statusFilter, channelFilter, page, onlyRef]);
 
   // Canlı deterministik klinik dışı rota önizlemesi (serbest metin URL yerine POST gövdesinde gönderilir)
   useEffect(() => {
@@ -243,7 +251,7 @@ export default function ChainTracker() {
       <div className="iz-shell">
         <div className="iz-emergency" role="note">
           <span>{snap?.emergencyNotice ?? "Bu kanal acil sağlık hizmeti değildir. Tıbbi acil durumda hemen 112'yi arayın."}</span>
-          <span>Sistem klinik karar vermez; yalnızca operasyonel süreç izleme yürütülür.</span>
+          <span className="iz-emergency-actions"><a href="tel:112">112’yi ara</a><Link href="/kodlar?renk=mavi">Mavi kod ekibini çağır</Link></span>
         </div>
 
         <main className="iz-main">
@@ -300,6 +308,7 @@ export default function ChainTracker() {
               </div>
             </div>
 
+            <details className="iz-matrix-more"><summary>Otomasyon zincirlerini göster</summary>
             <div className="iz-chains-matrix" role="list" aria-label="Operasyonel otomasyon zincirleri">
               {OPERATIONAL_AUTOMATION_CHAINS.map((flow) => (
                 <article key={flow.id} className="iz-flow-card" role="listitem">
@@ -334,6 +343,7 @@ export default function ChainTracker() {
                 </article>
               ))}
             </div>
+            </details>
           </section>
 
         <div className="iz-grid">
@@ -459,6 +469,7 @@ export default function ChainTracker() {
                 </div>
               </div>
 
+                {onlyRef && <p className="iz-sub" role="status">Yalnız {onlyRef} gösteriliyor. <button type="button" className="iz-btn secondary" onClick={() => { window.history.replaceState(null, "", "/izleme"); setShowAll(true); }}>Tüm kayıtları göster</button></p>}
                 {snap && snap.total > snap.pageSize && (
                   <div className="iz-action-row" role="group" aria-label="Sayfalar">
                     <button type="button" className="iz-btn secondary" disabled={page <= 1} onClick={() => setPage(page - 1)}>Önceki</button>
@@ -468,7 +479,7 @@ export default function ChainTracker() {
                 )}
 
               <div className="iz-split">
-                <div className="iz-list" role="listbox" aria-label="Süreç zincirleri">
+                <div className="iz-list" role="group" aria-label="Süreç zincirleri">
                   {!snap?.chains.length && (
                     <p className="iz-sub">Bu filtrede süreç zinciri bulunmuyor. Soldaki formdan yeni kayıt açabilirsiniz.</p>
                   )}
@@ -476,6 +487,7 @@ export default function ChainTracker() {
                     <button
                       key={chain.reference}
                       type="button"
+                      aria-pressed={chain.reference === selectedRef}
                       className={`iz-item status-${chain.status} ${chain.reference === selectedRef ? "selected" : ""}`}
                       onClick={() => setSelectedRef(chain.reference)}
                     >
@@ -552,6 +564,7 @@ export default function ChainTracker() {
                       {!isClosed && (
                         <div className="iz-actions-panel">
                           {selectedChain.source === "talep" && <p className="iz-sub">{selectedChain.waitingFor}. Bu talep <Link href="/islerim">İşlerim</Link> ekranından yürütülür.{selectedChain.note ? ` Not: ${selectedChain.note}` : ""}</p>}
+                          {selectedChain.stepKind && <p className="iz-sub">Bu adım <Link href={chainPathOf(selectedChain)}>{selectedChain.stepKind === "depo" ? "Depo" : "Hasta akışı"}</Link> ekranından yürütülür.</p>}
                           {selectedChain.source === "zincir" && selectedChain.waitingFor && <p className="iz-sub">{selectedChain.waitingFor}.</p>}
                           <div className="iz-action-row">
                             {can("accept") && <button type="button" className="iz-btn primary" disabled={busy} onClick={() => void runAction({ action: "accept", reference: selectedChain.reference }, "İş üzerinize kabul edildi.")}>Kabul Et</button>}

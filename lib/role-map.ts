@@ -10,20 +10,20 @@ export const ROLE_MAP: Record<RoleKey, { title: string; home: string; homePath: 
   },
   unit_manager: {
     title: "Birim Sorumlusu",
-    home: "Ortak İş Kutusu (kendi birimleri)", homePath: "/inbox",
+    home: "Birimim (kendi birimlerinin işleri)", homePath: "/birimim",
     does: ["Birim kuyruğundaki talepleri üstlenir, işler, sonuçlandırır, başka birime aktarır", "Birimindeki insan onaylarını verir", "Vardiya devri başlatır ve kabul eder"],
     cannot: ["Başka birimin kayıtlarını göremez", "Personel ve rol atayamaz"],
   },
   clinician: {
     title: "Hekim",
-    home: "İnsan Onayları ve birim kuyruğu", homePath: "/approvals",
+    home: "İşlerim ve insan onayları", homePath: "/islerim",
     does: ["Kritik adımda insan onayı verir veya reddeder", "Birim taleplerini işler", "Vardiya devri başlatır ve kabul eder"],
     cannot: ["Sistem tanı veya tedavi kararı üretmez; karar klinik personeldedir", "Başka birimin kayıtlarını göremez"],
   },
   call_agent: {
-    title: "Çağrı Merkezi Görevlisi",
-    home: "Çağrı ve Konuşmalar", homePath: "/calls",
-    does: ["Gelen çağrıyı karşılar, talep açar, doğru birime yönlendirir", "Kendi birimindeki talepleri üstlenir ve işler", "Vardiya devri başlatır ve kabul eder"],
+    title: "Birim Görevlisi",
+    home: "İşlerim (temizlik ve taşımada kendi iş ekranı)", homePath: "/islerim",
+    does: ["Biriminin işlerini yürütür; çağrı merkezinde çağrı karşılar, talep açar, yönlendirir", "Kendi birimindeki talepleri üstlenir ve işler", "Vardiya devri başlatır ve kabul eder"],
     cannot: ["İnsan onayı veremez (kritik karar)", "Başka birimin kayıtlarını göremez"],
   },
   privacy_officer: {

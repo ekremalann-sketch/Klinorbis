@@ -19,7 +19,7 @@ export async function GET(request: Request) {
     const db = getDb();
     if (Date.now() - lastSweep > 60_000) { lastSweep = Date.now(); await escalateOverdueTasks(db).catch(() => undefined); await escalateCoordJobs(db).catch(() => undefined); }
     const data = await listNotifications(db, actor.email);
-    return Response.json({ ...data, actor: { label: actor.label, role: actor.role, unitCodes: actor.unitCodes } }, { headers: { "cache-control": "no-store, private" } });
+    return Response.json({ ...data, actor: { label: actor.label, role: actor.role, unitCodes: actor.unitCodes, unitRoles: actor.unitRoles } }, { headers: { "cache-control": "no-store, private" } });
   } catch (error) {
     return securityResponse(error, request);
   }

@@ -3,20 +3,19 @@ import { requireChatGPTUser, chatGPTSignOutPath } from "../chatgpt-auth";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { privateMeta } from "../../lib/seo";
-import { ROLE_MAP } from "../../lib/role-map";
+import { appHome } from "../../lib/b-menu";
 import { requireActor, SecurityError } from "../../lib/security";
 export const dynamic = "force-dynamic";
 export const metadata = privateMeta;
 export default async function WorkspaceEntry() {
   const user = await requireChatGPTUser("/workspace");
-  // Rolü tanımlı kullanıcı ara sayfa görmeden kendi ana ekranına gider (çağrı görevlisi → Çağrılar,
-  // klinik rol → Onaylar, yönetici → Merkez …). Rol atanmamışsa korumalı ekranlara bağlantı verilmez
+  // Rolü tanımlı kullanıcı ara sayfa görmeden kendi açılış ekranına gider (menünün ilk maddesi, lib/b-menu.ts). Rol atanmamışsa korumalı ekranlara bağlantı verilmez
   // (aksi hâlde kullanıcı 403 → giriş → /workspace döngüsüne girer).
   let home: string | null = null;
   let problem: "norole" | "unavailable" = "unavailable";
   try {
     const actor = await requireActor(new Request("https://klinorbis.local/workspace", { headers: await headers() }));
-    home = ROLE_MAP[actor.role]?.homePath ?? "/merkez";
+    home = appHome(actor);
   } catch (error) {
     home = null;
     if (error instanceof SecurityError && error.status === 403) problem = "norole";

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import type { WasteTimerInfo } from "../../lib/sks-operations";
 import CorporateShell from "../corporate-shell";
+import { useQueryParam } from "../use-query";
 import "./sks.css";
 
 type SksCheck = {
@@ -86,6 +87,8 @@ type SksData = {
   waste: WasteLog[];
   documents: QualityDoc[];
   incidents: QualityIncident[];
+  page: number;
+  pageSize: number;
 };
 
 const STATUS_TEXT: Record<string, string> = { taslak: "Taslak", onay_bekliyor: "Onay bekliyor", yayinda: "Yayında", reddedildi: "Reddedildi", acik: "Açık", incelemede: "İncelemede", dof_acildi: "DÖF açık", dogrulama_bekliyor: "Etkinlik doğrulaması bekliyor", kapandi: "Kapandı" };
@@ -107,7 +110,12 @@ async function postSks(body: Record<string, unknown>) {
 }
 
 export default function SksPanel() {
-  const [tab, setTab] = useState<TabKey>("checks");
+  // Bildirimden gelen bağlantı (/sks-kalite?sekme=waste) ilgili sekmeyi açar.
+  const linkedTab = useQueryParam("sekme");
+  const [chosenTab, setTabState] = useState<TabKey | null>(null);
+  const tab: TabKey = chosenTab ?? ((["checks", "waste", "docs", "incidents"] as string[]).includes(linkedTab) ? linkedTab as TabKey : "checks");
+  const [page, setPage] = useState(1);
+  const setTab = (next: TabKey) => { setTabState(next); setPage(1); };
   const [data, setData] = useState<SksData | null>(null);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
@@ -148,18 +156,18 @@ export default function SksPanel() {
 
   const load = useCallback(async () => {
     try {
-      const res = await fetch("/api/sks", { cache: "no-store" });
+      const res = await fetch(`/api/sks?page=${page}`, { cache: "no-store" });
       const d = (await res.json()) as SksData & { error?: string };
       if (!res.ok) throw new Error(d.error || "SKS verisi alınamadı.");
       setData(d);
     } catch (err) {
       setFeedback({ kind: "error", text: err instanceof Error ? err.message : "Bağlantı hatası." });
     }
-  }, []);
+  }, [page]);
 
   useEffect(() => {
     let active = true;
-    fetch("/api/sks", { cache: "no-store" })
+    fetch(`/api/sks?page=${page}`, { cache: "no-store" })
       .then((res) => res.json().then((d) => ({ ok: res.ok, d: d as SksData & { error?: string } })))
       .then(({ ok, d }) => {
         if (!active) return;
@@ -175,7 +183,7 @@ export default function SksPanel() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [page]);
 
   async function mutate(body: Record<string, unknown>, okText: string | ((r: SaveResult) => string), onSuccess?: () => void) {
     setBusy(true);
@@ -196,6 +204,15 @@ export default function SksPanel() {
   // Kayıt yalnız kişinin kendi birimi adına açılır; başka birim seçeneği sunulup 403 aldırılmaz.
   const ownUnits = data?.actor.canSeeAllUnits ? units : units.filter((u) => data?.actor.unitCodes.includes(u.code));
   const ownUnit = (code: string) => (ownUnits.some((u) => u.code === code) ? code : ownUnits[0]?.code ?? "");
+
+  const pageSize = data?.pageSize ?? 100;
+  const pager = (total: number | undefined) => total && total > pageSize ? (
+    <div className="sks-pager" role="group" aria-label="Sayfalar">
+      <button type="button" className="sks-btn secondary" disabled={busy || page <= 1} onClick={() => setPage(page - 1)}>Önceki</button>
+      <span>{page} / {Math.ceil(total / pageSize)} · {total} kayıt</span>
+      <button type="button" className="sks-btn secondary" disabled={busy || page * pageSize >= total} onClick={() => setPage(page + 1)}>Sonraki</button>
+    </div>
+  ) : null;
 
   return (
     <CorporateShell
@@ -311,6 +328,7 @@ export default function SksPanel() {
               <p className="sks-sub">Ölçümü yapan personel kendi kaydını doğrulayamaz; ikinci bir yetkili onayı gereklidir.</p>
               <div className="sks-list">
                 {!data?.checks.length && <p className="sks-sub">Henüz periyodik kontrol kaydı bulunmuyor.</p>}
+                {pager(data?.totals.checks)}
                 {data?.checks.map((c) => (
                   <article key={c.reference} className="sks-row-card">
                     <div className="sks-row-head">
@@ -426,6 +444,7 @@ export default function SksPanel() {
               <h2>Geçici Depo &amp; 48s / 7g Süre İzleme</h2>
               <div className="sks-list">
                 {!data?.waste.length && <p className="sks-sub">Henüz tıbbi atık kaydı yok.</p>}
+                {pager(data?.totals.waste)}
                 {data?.waste.map((w) => (
                   <article key={w.reference} className="sks-row-card">
                     <div className="sks-row-head">
@@ -522,6 +541,7 @@ export default function SksPanel() {
               <h2>Doküman Onay &amp; Yayın Listesi</h2>
               <div className="sks-list">
                 {!data?.documents.length && <p className="sks-sub">Henüz kalite dokümanı yok.</p>}
+                {pager(data?.totals.documents)}
                 {data?.documents.map((doc) => (
                   <article key={doc.docCode} className="sks-row-card">
                     <div className="sks-row-head">
@@ -636,6 +656,7 @@ export default function SksPanel() {
               <h2>Açık &amp; İncelenen Kayıtlar</h2>
               <div className="sks-list">
                 {!data?.incidents.length && <p className="sks-sub">Henüz bildirim kaydı bulunmuyor.</p>}
+                {pager(data?.totals.incidents)}
                 {data?.incidents.map((inc) => (
                   <article key={inc.reference} className="sks-row-card">
                     <div className="sks-row-head">
