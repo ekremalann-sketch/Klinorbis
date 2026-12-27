@@ -1,4 +1,4 @@
-import { advanceCode, callCode, listCodes } from "../../../lib/color-codes";
+import { advanceCode, callCode, listCodes, setCodeTeams } from "../../../lib/color-codes";
 import { assertBrowserMutation, assertJsonRequest, enforceRateLimit, requireActor, SecurityError, securityResponse } from "../../../lib/security";
 
 export const dynamic = "force-dynamic";
@@ -26,6 +26,7 @@ export async function POST(request: Request) {
     switch (b.action) {
       case "call": result = await callCode(actor, b); break;
       case "advance": result = await advanceCode(actor, b); break;
+      case "teams": result = await setCodeTeams(actor, b); break;
       default: throw new SecurityError(400, "Bilinmeyen işlem.", "UNKNOWN_ACTION");
     }
     return Response.json({ ok: true, result });

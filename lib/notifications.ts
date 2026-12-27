@@ -6,6 +6,7 @@
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { getDb } from "../db";
 import { staffAccounts, staffNotifications, unitMemberships } from "../db/schema";
+import { MAIN_INSTITUTION, staffIn } from "./institution";
 import { redactPII } from "./privacy";
 
 type Db = ReturnType<typeof getDb>;
@@ -17,15 +18,15 @@ const CHUNK = 12;
 const clip = (value: string, max: number) => redactPII(value).maskedText.slice(0, max);
 
 /** Birimin etkin üyeleri (isteğe bağlı rol süzgeci). Hesabı kapalı olanlar hariç. */
-export async function unitRecipients(db: Db, unitCode: string, roles?: string[]) {
+export async function unitRecipients(db: Db, unitCode: string, roles?: string[], institution = MAIN_INSTITUTION) {
   const rows = await db.select({ email: unitMemberships.email, role: staffAccounts.systemRole }).from(unitMemberships)
     .innerJoin(staffAccounts, eq(staffAccounts.email, unitMemberships.email))
-    .where(and(eq(unitMemberships.unitCode, unitCode), eq(unitMemberships.active, true), eq(staffAccounts.active, true)));
+    .where(and(eq(unitMemberships.unitCode, unitCode), eq(unitMemberships.active, true), eq(staffAccounts.active, true), staffIn(staffAccounts.email, institution)));
   return [...new Set(rows.filter((r) => !roles || roles.includes(r.role)).map((r) => r.email))];
 }
 
-export async function roleRecipients(db: Db, role: string) {
-  const rows = await db.select({ email: staffAccounts.email }).from(staffAccounts).where(and(eq(staffAccounts.systemRole, role), eq(staffAccounts.active, true)));
+export async function roleRecipients(db: Db, role: string, institution = MAIN_INSTITUTION) {
+  const rows = await db.select({ email: staffAccounts.email }).from(staffAccounts).where(and(eq(staffAccounts.systemRole, role), eq(staffAccounts.active, true), staffIn(staffAccounts.email, institution)));
   return rows.map((r) => r.email);
 }
 

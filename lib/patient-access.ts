@@ -49,17 +49,17 @@ export const CHANNELS: Channel[] = [
     never: "—" },
 ];
 
-export type RequestType = { code: string; label: string; unit: string; keywords: string[]; automatedReply: boolean; needsApproval?: string };
-/** Talep türleri: kanaldan gelen mesaj bu listeye göre sınıflandırılır; bulunamazsa Hasta İletişim karşılar. */
+export type RequestType = { code: string; label: string; unit: string; automatedReply: boolean; needsApproval?: string };
+/** Talep türleri: personelin formda seçtiği koda göre yönlendirilir; serbest metin yorumlanmaz. */
 export const REQUEST_TYPES: RequestType[] = [
-  { code: "book", label: "Randevu alma", unit: "RND", keywords: ["randevu al", "randevu istiyorum", "muayene olmak", "randevu almak"], automatedReply: true },
-  { code: "change", label: "Randevu değişikliği", unit: "RND", keywords: ["randevu değiş", "tarih değiş", "saat değiş", "ertele"], automatedReply: true },
-  { code: "cancel", label: "Randevu iptali", unit: "RND", keywords: ["iptal", "gelemeyeceğim", "gelemiyorum"], automatedReply: true },
-  { code: "result", label: "Sonuç bilgisi", unit: "LAB", keywords: ["sonuç", "tahlil", "rapor çıktı"], automatedReply: false },
-  { code: "billing", label: "Fatura ve ödeme", unit: "VZN", keywords: ["fatura", "ödeme", "ücret", "provizyon"], automatedReply: false },
-  { code: "complaint", label: "Şikâyet / hasta hakkı", unit: "HHK", keywords: ["şikâyet", "şikayet", "memnun değil", "hasta hakları"], automatedReply: false },
-  { code: "clinical", label: "Klinik soru (hekime aktarılır)", unit: "HIL", keywords: ["ilaç", "doz", "yan etki", "ağrım", "ateş"], automatedReply: false, needsApproval: "clinical_question" },
-  { code: "info", label: "Genel bilgi", unit: "HIL", keywords: [], automatedReply: true },
+  { code: "book", label: "Randevu alma", unit: "RND", automatedReply: true },
+  { code: "change", label: "Randevu değişikliği", unit: "RND", automatedReply: true },
+  { code: "cancel", label: "Randevu iptali", unit: "RND", automatedReply: true },
+  { code: "result", label: "Sonuç bilgisi", unit: "LAB", automatedReply: false },
+  { code: "billing", label: "Fatura ve ödeme", unit: "VZN", automatedReply: false },
+  { code: "complaint", label: "Şikâyet / hasta hakkı", unit: "HHK", automatedReply: false },
+  { code: "clinical", label: "Klinik soru (hekime aktarılır)", unit: "HIL", automatedReply: false, needsApproval: "clinical_question" },
+  { code: "info", label: "Genel bilgi", unit: "HIL", automatedReply: true },
 ];
 
 /** Talep türü personelin formda seçtiği koddan gelir; metinden çıkarılmaz (K2). */

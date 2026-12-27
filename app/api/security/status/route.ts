@@ -1,6 +1,7 @@
 import { desc, sql } from "drizzle-orm";
 import { getDb } from "../../../../db";
 import { securityEvents } from "../../../../db/schema";
+import { institutionOf, staffIn } from "../../../../lib/institution";
 import { enforceRateLimit, getWebhookSecret, requireActor, securityResponse } from "../../../../lib/security";
 
 export const dynamic = "force-dynamic";
@@ -13,8 +14,9 @@ export async function GET(request: Request) {
       return Response.json({ error: "Güvenlik merkezine erişim yetkiniz yok.", code: "FORBIDDEN" }, { status: 403 });
     }
     const db = getDb();
-    const [total] = await db.select({ count: sql<number>`count(*)` }).from(securityEvents);
-    const recent = await db.select().from(securityEvents).orderBy(desc(securityEvents.createdAt)).limit(40);
+    const own = sql`(actor IS NULL OR ${staffIn(sql`actor`, institutionOf(actor))})`;
+    const [total] = await db.select({ count: sql<number>`count(*)` }).from(securityEvents).where(own);
+    const recent = await db.select().from(securityEvents).where(own).orderBy(desc(securityEvents.createdAt)).limit(40);
     return Response.json({
       generatedAt: new Date().toISOString(),
       posture: "verification-pending",

@@ -5,7 +5,8 @@ import type { getDb } from "../db";
 import {
   appointmentChanges, appointments, approvals, facilities, integrationEvents, operationalTasks, patientNotifications, physicianAbsences, physicians,
 } from "../db/schema";
-import { appendAudit, auditStatements } from "./audit";
+import { appendAudit, auditStatements, type AuditEntry } from "./audit";
+import { demoEnabled } from "./automation-policy";
 import { findUnit } from "./hospital-units";
 import {
   ABSENCE_REASONS, MAX_ATTEMPTS, OPTION_LABEL, assertSafeMessage, chooseChannel, localDay, planAbsence, renderMessage, sendTime,
@@ -111,8 +112,7 @@ export async function absenceDecisionStatements(db: Db, actor: RequestActor, abs
     statements.push(db.update(physicianAbsences).set({ status: "rejected", decidedBy: actor.email, decidedAt: now }).where(and(eq(physicianAbsences.reference, absenceReference), eq(physicianAbsences.status, "planned"))));
     for (const part of chunks(refs, 1)) statements.push(db.update(appointments).set({ status: "scheduled", updatedAt: now }).where(and(inArray(appointments.reference, part), eq(appointments.status, "needs_action"))));
     statements.push(db.update(appointmentChanges).set({ status: "cancelled", updatedAt: now }).where(eq(appointmentChanges.absenceReference, absenceReference)));
-    statements.push(...await auditStatements(db, [{ actor: actor.email, action: "absence.rejected", resource: absenceReference }]));
-    return { statements, result: { offered: 0, review: 0, callbacks: 0 } };
+    return { statements, audits: [{ actor: actor.email, action: "absence.rejected", resource: absenceReference }] as AuditEntry[], result: { offered: 0, review: 0, callbacks: 0 } };
   }
   statements.push(db.update(physicianAbsences).set({ status: "approved", decidedBy: actor.email, decidedAt: now }).where(and(eq(physicianAbsences.reference, absenceReference), eq(physicianAbsences.status, "planned"))));
   const rows: (typeof appointments.$inferSelect)[] = []; for (const part of chunks(refs, 1)) rows.push(...await db.select().from(appointments).where(inArray(appointments.reference, part)));
@@ -147,14 +147,13 @@ export async function absenceDecisionStatements(db: Db, actor: RequestActor, abs
     statements.push(db.update(appointmentChanges).set({ status: "offered", updatedAt: now }).where(eq(appointmentChanges.id, change.id)));
     statements.push(db.update(appointments).set({ status: "offered", updatedAt: now, version: sql`${appointments.version} + 1` }).where(eq(appointments.reference, appt.reference)));
   }
-  statements.push(...await auditStatements(db, [{ actor: actor.email, action: "absence.approved", resource: absenceReference, detail: `offered:${offered}; review:${review}; callbacks:${callbacks}` }]));
-  return { statements, result: { offered, review, callbacks } };
+  return { statements, audits: [{ actor: actor.email, action: "absence.approved", resource: absenceReference, detail: `offered:${offered}; review:${review}; callbacks:${callbacks}` }] as AuditEntry[], result: { offered, review, callbacks } };
 }
 
 /** Tek başına karar (onay kaydı olmadan çağrılırsa); kilit ve tüm değişiklikler tek batch. */
 export async function decideAbsence(db: Db, actor: RequestActor, absenceReference: string, decision: "approve" | "reject") {
-  const { statements, result } = await absenceDecisionStatements(db, actor, absenceReference, decision);
-  await commit(db, statements, new SecurityError(409, "Bu yokluk planı başka bir işlemle karara bağlandı.", "APPROVAL_STATE_CHANGED"));
+  const { statements, audits, result } = await absenceDecisionStatements(db, actor, absenceReference, decision);
+  await commit(db, [...statements, ...await auditStatements(db, audits)], new SecurityError(409, "Bu yokluk planı başka bir işlemle karara bağlandı.", "APPROVAL_STATE_CHANGED"));
   return result;
 }
 
@@ -294,6 +293,7 @@ export async function dispatchNotifications(db: Db, actor: { email: string; role
 
 /** Eğitim senaryosu: sentetik hekim ve randevular (gerçek kişi yok; takma kodlar). */
 export async function ensureAppointmentSeed(db: Db) {
+  if (!demoEnabled()) return;
   const [any] = await db.select({ reference: appointments.reference }).from(appointments).limit(1);
   if (any) return;
   const docs = [

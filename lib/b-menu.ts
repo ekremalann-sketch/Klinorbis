@@ -2,6 +2,10 @@
 // Her rol yalnız kendi işine ait ekranları görür; ilk madde açılış ekranıdır. Yetki sunucuda ayrıca uygulanır.
 // Ürün dışı ekranlar (hasta talepleri, randevu, hekim yokluğu, çağrı, akışlar, sanal hastane, otomasyon…) menüde yoktur.
 
+import { HOSPITAL_UNITS } from "./hospital-units";
+import { MAIN_INSTITUTION } from "./institution-names";
+import { groupOf } from "./unit-directory";
+
 export type BScreenKey = "bugun" | "yatak" | "temizlik" | "temizlik-kontrol" | "tasima" | "tasima-dagitim" | "transfer" | "ariza" | "devir" | "komuta" | "raporlar" | "ayarlar";
 export type BScreen = { key: BScreenKey; label: string; view?: string; href?: string };
 
@@ -71,4 +75,87 @@ export function bMenu(menuRole: string, unitRoles?: readonly string[]): BScreen[
   if (menuRole === "privacy_officer") screens[1] = { ...B_SCREENS.ayarlar, view: "privacy" };
   if (menuRole === "security_officer") screens[1] = { ...B_SCREENS.ayarlar, view: "security" };
   return screens;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Ortak kabuk menüsü: uygulamanın bütün ekranları (panel, izleme, yatak, SKS, telefon ekranları…) menüsünü ve açılış
+// ekranını yalnız buradan alır. Yetki sunucuda ayrıca uygulanır; menü kolaylıktır.
+export type AppMenuItem = { key: string; label: string; href: string; group: string };
+export type MenuActor = { role: string; unitCodes?: readonly string[]; unitRoles?: readonly string[]; institution?: string };
+/** Kurum ayrımı tamamlanan ekranlar: ana kurum dışındaki personele yalnız bunlar sunulur (API sınırı ayrıca uygulanır). */
+const MULTI_INSTITUTION = new Set(["/birimim", "/islerim", "/temizlik", "/tasima", "/yatak", "/hbys#tasima", "/hbys#devir", "/izleme", "/sks-kalite", "/reports"]);
+
+const GROUP = { mine: "Benim işim", flow: "Hasta akışı", modules: "Kurumsal modüller", admin: "Yönetim ve ayarlar" } as const;
+const item = (group: string, key: string, label: string, href: string): AppMenuItem => ({ key, label, href, group });
+const VIEW_HREF: Record<string, string> = { staff: "/staff", routing: "/yonlendirme", audit: "/audit", privacy: "/privacy", security: "/security", integrations: "/entegrasyon", automation: "/automation" };
+
+/** Yatak ve transferle işi olan birimler: klinik birimler, acil, yatak, transfer, taburculuk ve hasta kabul. */
+const BED_UNITS = new Set(["YTK", "TRF", "TBR", "KBL", "CTM"]);
+const usesBeds = (units: readonly string[]) => units.some((u) => BED_UNITS.has(u) || groupOf({ code: u, kind: unitKind(u) }) === "klinik");
+/** Hasta akışında (kayıt → poliklinik → tetkik → taburcu) adımı olan birimler. */
+const FLOW_UNITS = new Set(["ULS", "ECZ"]);
+const usesFlow = (units: readonly string[]) => units.some((u) => FLOW_UNITS.has(u) || ["klinik", "tani", "hasta"].includes(groupOf({ code: u, kind: unitKind(u) })));
+const unitKind = (code: string) => HOSPITAL_UNITS.find((u) => u.code === code)?.kind ?? "operational";
+
+export function appMenu(actor: MenuActor): AppMenuItem[] {
+  const all = fullMenu(actor);
+  return !actor.institution || actor.institution === MAIN_INSTITUTION ? all : all.filter((entry) => MULTI_INSTITUTION.has(entry.href));
+}
+function fullMenu(actor: MenuActor): AppMenuItem[] {
+  const units = actor.unitCodes ?? [], out: AppMenuItem[] = [];
+  const add = (group: string, key: string, label: string, href: string) => { if (!out.some((x) => x.href === href)) out.push(item(group, key, label, href)); };
+  const manager = actor.role === "unit_manager", admin = actor.role === "operations_manager";
+  if (actor.role === "privacy_officer" || actor.role === "security_officer") {
+    if (actor.role === "privacy_officer") { add(GROUP.mine, "kvkk", "KVKK ve etik", "/privacy"); add(GROUP.mine, "basvuru", "Başvurular ve saklama", "/data-governance"); }
+    else { add(GROUP.mine, "guvenlik", "Siber güvenlik", "/security"); add(GROUP.mine, "otomasyon", "Otomasyon anahtarı", "/automation"); add(GROUP.mine, "entegrasyon", "Entegrasyon sağlığı", "/integrations"); }
+    add(GROUP.mine, "denetim", "Denetim izi", "/audit");
+    add(GROUP.modules, "izleme", "Süreç izleme", "/izleme");
+    add(GROUP.modules, "sks", "SKS ve kalite", "/sks-kalite");
+    add(GROUP.modules, "raporlar", "Raporlar", "/reports");
+    return out;
+  }
+  const job = admin ? null : jobRoleOf(actor.unitRoles);
+  const cleaning = units.includes("CTM"), transport = units.includes("ULS");
+  if (admin) add(GROUP.mine, "komuta", "Komuta merkezi", "/merkez");
+  if (manager) add(GROUP.mine, "birimim", "Birimim", "/birimim");
+  if (!manager && (job === "temizlik" || cleaning)) add(GROUP.mine, "temizlik", "Temizlik işlerim", "/temizlik");
+  if (!manager && (job === "tasima" || transport)) add(GROUP.mine, "tasima", "Taşıma işlerim", "/tasima");
+  if (!admin && !manager && units.some((u) => u === "KBL" || u === "RND")) add(GROUP.mine, "hasta-akisi", "Hasta akışı", "/hasta-akisi");
+  add(GROUP.mine, "islerim", "İşlerim", "/islerim");
+  if (admin) add(GROUP.mine, "birimim", "Birim iş yükü", "/birimim");
+  if (admin || manager || actor.role === "clinician") add(GROUP.mine, "onaylar", "İnsan onayları", "/approvals");
+  if (units.includes("CAG")) { add(GROUP.mine, "cagrilar", "Çağrılar", "/calls"); add(GROUP.mine, "talepler", "Hasta talepleri", "/requests"); }
+  if (units.includes("RND")) { add(GROUP.mine, "randevular", "Randevu talepleri", "/appointments"); add(GROUP.mine, "hekim-yoklugu", "Hekim yokluğu ve bilgilendirme", "/access"); }
+  if (manager && cleaning) add(GROUP.mine, "temizlik", "Temizlik ve kontrol", "/temizlik");
+  if (manager && transport) { add(GROUP.mine, "tasima", "Taşıma işleri", "/tasima"); add(GROUP.mine, "tasima-dagitim", "Taşıma dağıtım", "/hbys#tasima"); }
+
+  if (admin || usesFlow(units)) add(GROUP.flow, "hasta-akisi", "Hasta akışı", "/hasta-akisi");
+  if (admin || (usesBeds(units) && job !== "temizlik")) {
+    add(GROUP.flow, "yatak", "Yatak panosu", "/yatak");
+    if (admin || !cleaning || units.length > 1) add(GROUP.flow, "transfer", "Transfer talepleri", "/capacity");
+  }
+  if (admin) add(GROUP.flow, "tasima-dagitim", "Taşıma dağıtım", "/hbys#tasima");
+  if (admin || manager) add(GROUP.flow, "devir", "Vardiya ve devir", "/hbys#devir");
+  add(GROUP.flow, "depo", "Depo ve malzeme", "/depo");
+
+  add(GROUP.modules, "izleme", "Süreç izleme", "/izleme");
+  add(GROUP.modules, "kodlar", "Renkli kodlar", "/kodlar");
+  if (!job || job === "sorumlu_hemsire") { add(GROUP.modules, "sks", "SKS ve kalite", "/sks-kalite"); add(GROUP.modules, "varliklar", "Varlık ve cihaz", "/varliklar"); }
+  if (admin || manager) add(GROUP.modules, "raporlar", "Raporlar", "/reports");
+
+  for (const link of SETTINGS_LINKS[actor.role] ?? []) add(GROUP.admin, link.view, link.label, VIEW_HREF[link.view] ?? `/${link.view}`);
+  if (admin) { add(GROUP.admin, "entegrasyon", "Entegrasyon merkezi", "/entegrasyon"); add(GROUP.admin, "simulasyon", "Eğitim simülasyonu", "/simulasyon"); }
+  return out;
+}
+
+/** Rolün açılış ekranı: menünün ilk maddesi. "Ana sayfa", logo ve giriş sonrası yönlendirme bunu kullanır. */
+export function appHome(actor: MenuActor): string { return appMenu(actor)[0]?.href ?? "/islerim"; }
+
+const ROLE_TITLES: Record<string, string> = { operations_manager: "Operasyon Yöneticisi", unit_manager: "Birim Sorumlusu", clinician: "Hekim", call_agent: "Birim Görevlisi", privacy_officer: "KVKK Yetkilisi", security_officer: "Bilgi Güvenliği Yetkilisi" };
+/** Ekranda görünen görev adı: önce kişinin birim rolü ("Acil sekreteri"), yoksa sistem rolü. */
+export function jobTitleOf(actor: MenuActor): string {
+  const own = (actor.unitRoles ?? []).map((r) => r.trim()).find((r) => r && !/^birim( rolü)?$/i.test(r));
+  if (own && ["unit_manager", "clinician", "call_agent"].includes(actor.role)) return own;
+  if (actor.role === "call_agent" && actor.unitCodes?.includes("CAG")) return "Çağrı Merkezi Görevlisi";
+  return ROLE_TITLES[actor.role] ?? "Personel";
 }

@@ -116,6 +116,7 @@ export const ticketEvents = sqliteTable("ticket_events", {
 });
 
 export const operationalTasks = sqliteTable("operational_tasks", {
+  institution: text("institution").notNull().default("SIM-KURUM-A"),
   id: integer("id").primaryKey({ autoIncrement: true }),
   reference: text("reference").notNull().unique(),
   ticketReference: text("ticket_reference"),
@@ -301,6 +302,7 @@ export const reportAssignments = sqliteTable("report_assignments", {
 // Gerçek kullanıcı vardiya devri. Otomasyonun sentetik vardiya panosundan (staff_shifts) ayrıdır:
 // giden görevli devri başlatır, gelen görevli kabul eder; kabulde açık işler gelen kişiye geçer.
 export const shiftHandoffs = sqliteTable("shift_handoffs", {
+  institution: text("institution").notNull().default("SIM-KURUM-A"),
   id: integer("id").primaryKey({ autoIncrement: true }),
   unitCode: text("unit_code").notNull(),
   fromEmail: text("from_email").notNull(),
@@ -563,6 +565,7 @@ export const routingRules = sqliteTable("routing_rules", {
 // Birimden talep: personelin başka birimden istediği iş. Tek görev olarak hedef birim kuyruğuna düşer;
 // işi o birimin sorumlusu dağıtır. Bitince talep eden "tamam / sorun sürüyor" der.
 export const serviceRequests = sqliteTable("service_requests", {
+  institution: text("institution").notNull().default("SIM-KURUM-A"),
   reference: text("reference").primaryKey(),
   typeCode: text("type_code").notNull(),
   unitCode: text("unit_code").notNull(),
@@ -579,3 +582,241 @@ export const serviceRequests = sqliteTable("service_requests", {
   doneAt: integer("done_at", { mode: "timestamp_ms" }),
   confirmedAt: integer("confirmed_at", { mode: "timestamp_ms" }),
 }, (table) => [index("service_requests_requester").on(table.requesterEmail, table.status), index("service_requests_unit").on(table.unitCode, table.status)]);
+
+// Kurumsal çağrı & süreç izleme zinciri: bağlantı noktası, alan kişi, veren kişi, kabul eden ve aktarım adımları.
+export const processChains = sqliteTable("process_chains", {
+  institution: text("institution").notNull().default("SIM-KURUM-A"),
+  reference: text("reference").primaryKey(),
+  sourceChannel: text("source_channel").notNull(),
+  callerRef: text("caller_ref").notNull(),
+  requestTypeCode: text("request_type_code").notNull(),
+  title: text("title").notNull(),
+  location: text("location"),
+  intakeActor: text("intake_actor").notNull(),
+  currentUnitCode: text("current_unit_code").notNull(),
+  currentOwner: text("current_owner"),
+  status: text("status").notNull().default("acik"),
+  slaDueAt: integer("sla_due_at", { mode: "timestamp_ms" }),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+  closedAt: integer("closed_at", { mode: "timestamp_ms" }),
+  // Hasta akışı ve depo adımları (0027): aynı zincir motoru; dolu ise kayıt kendi ekranından yürütülür.
+  visitReference: text("visit_reference"),
+  stepKind: text("step_kind"),
+  priority: text("priority"),
+}, (table) => [
+  index("process_chains_visit").on(table.visitReference),
+  index("process_chains_unit_status").on(table.currentUnitCode, table.status),
+  index("process_chains_intake_actor").on(table.intakeActor, table.status),
+  index("process_chains_created").on(table.createdAt),
+]);
+
+export const processChainHops = sqliteTable("process_chain_hops", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  chainReference: text("chain_reference").notNull(),
+  hopIndex: integer("hop_index").notNull(),
+  action: text("action").notNull(),
+  fromUnitCode: text("from_unit_code"),
+  toUnitCode: text("to_unit_code"),
+  givenBy: text("given_by"),
+  receivedBy: text("received_by"),
+  decision: text("decision"),
+  reason: text("reason"),
+  durationSec: integer("duration_sec").notNull().default(0),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+}, (table) => [
+  uniqueIndex("process_chain_hops_chain_idx").on(table.chainReference, table.hopIndex),
+  index("process_chain_hops_chain_time").on(table.chainReference, table.createdAt),
+]);
+
+// SKS periyodik kontroller (medikal gaz, su klor, bina turu, jeneratör/UPS). Bağımsız doğrulama (SoD) zorunludur.
+export const sksPeriodicChecks = sqliteTable("sks_periodic_checks", {
+  institution: text("institution").notNull().default("SIM-KURUM-A"),
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  reference: text("reference").notNull().unique(),
+  category: text("category").notNull(),
+  title: text("title").notNull(),
+  unitCode: text("unit_code").notNull(),
+  period: text("period").notNull(),
+  targetValue: text("target_value").notNull(),
+  measuredValue: text("measured_value").notNull(),
+  status: text("status").notNull(),
+  checkedBy: text("checked_by").notNull(),
+  dueAt: integer("due_at", { mode: "timestamp_ms" }),
+  verifiedBy: text("verified_by"),
+  verifiedAt: integer("verified_at", { mode: "timestamp_ms" }),
+  decisionReason: text("decision_reason"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+}, (table) => [index("sks_periodic_checks_unit").on(table.unitCode, table.status)]);
+
+// Tıbbi atık geçici depolama takibi (normal 48 saat, ≤4°C soğuk depoda 168 saat).
+export const medicalWasteLogs = sqliteTable("medical_waste_logs", {
+  institution: text("institution").notNull().default("SIM-KURUM-A"),
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  reference: text("reference").notNull().unique(),
+  unitCode: text("unit_code").notNull(),
+  bagTag: text("bag_tag").notNull(),
+  weightKg: text("weight_kg").notNull(),
+  storageTempC: text("storage_temp_c").notNull(),
+  storedAt: integer("stored_at", { mode: "timestamp_ms" }).notNull(),
+  maxHours: integer("max_hours").notNull(),
+  carrierManifest: text("carrier_manifest"),
+  status: text("status").notNull().default("depoda"),
+  recordedBy: text("recorded_by").notNull(),
+  handedOverBy: text("handed_over_by"),
+  handedOverAt: integer("handed_over_at", { mode: "timestamp_ms" }),
+  storagePlace: text("storage_place"),
+  capacityOk: integer("capacity_ok", { mode: "boolean" }),
+  tempCheckedAt: integer("temp_checked_at", { mode: "timestamp_ms" }),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+}, (table) => [index("medical_waste_logs_unit_status").on(table.unitCode, table.status)]);
+
+// Kalite dokümanları: yazar ile onaylayan aynı kişi olamaz (SoD).
+export const qualityDocuments = sqliteTable("quality_documents", {
+  institution: text("institution").notNull().default("SIM-KURUM-A"),
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  docCode: text("doc_code").notNull().unique(),
+  title: text("title").notNull(),
+  unitCode: text("unit_code").notNull(),
+  version: text("version").notNull().default("1.0"),
+  status: text("status").notNull().default("taslak"),
+  authorEmail: text("author_email").notNull(),
+  approvedBy: text("approved_by"),
+  decisionReason: text("decision_reason"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+}, (table) => [index("quality_documents_unit_status").on(table.unitCode, table.status)]);
+
+// Olay bildirimi, şikâyet, HAP tatbikatı ve malzeme talebi kayıtları.
+export const qualityIncidents = sqliteTable("quality_incidents", {
+  institution: text("institution").notNull().default("SIM-KURUM-A"),
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  reference: text("reference").notNull().unique(),
+  kind: text("kind").notNull(),
+  unitCode: text("unit_code").notNull(),
+  summary: text("summary").notNull(),
+  status: text("status").notNull().default("acik"),
+  reporterEmail: text("reporter_email").notNull(),
+  ownerUnit: text("owner_unit").notNull(),
+  assignedTo: text("assigned_to"),
+  sourceRef: text("source_ref"),
+  rootCause: text("root_cause"),
+  correctiveAction: text("corrective_action"),
+  actionDueAt: integer("action_due_at", { mode: "timestamp_ms" }),
+  actionBy: text("action_by"),
+  decisionReason: text("decision_reason"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+}, (table) => [index("quality_incidents_unit_status").on(table.ownerUnit, table.status)]);
+
+
+// Süre hatırlatmaları: aynı eşik için bildirim bir kez üretilir.
+export const opsReminders = sqliteTable("ops_reminders", {
+  key: text("key").primaryKey(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+});
+
+// Renkli kod ekipleri (kurum ayarı); satır yoksa varsayılan ekip geçerlidir.
+export const colorCodeTeams = sqliteTable("color_code_teams", {
+  color: text("color").notNull(),
+  unitCode: text("unit_code").notNull(),
+  updatedBy: text("updated_by").notNull(),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+}, (table) => [primaryKey({ columns: [table.color, table.unitCode] })]);
+
+// Ön koşul tablosu (0012): koşul sağlanmadığında CHECK(ok=1) aynı batch'teki bütün yazımları geri aldırır. Satır kalmaz.
+export const simopsGuard = sqliteTable("simops_guard", { id: text("id").primaryKey(), ok: integer("ok").notNull() });
+
+// Renkli kodlar (0023).
+export const emergencyCodes = sqliteTable("emergency_codes", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  reference: text("reference").notNull(),
+  color: text("color").notNull(),
+  location: text("location").notNull(),
+  drill: integer("drill").notNull().default(0),
+  calledBy: text("called_by").notNull(),
+  calledAt: integer("called_at").notNull(),
+  ackedBy: text("acked_by"),
+  ackedAt: integer("acked_at"),
+  arrivedBy: text("arrived_by"),
+  arrivedAt: integer("arrived_at"),
+  closedBy: text("closed_by"),
+  closedAt: integer("closed_at"),
+  closeNote: text("close_note"),
+});
+
+// Hasta akışı (0027): takma adlı ziyaret. Kimlik, tanı veya klinik içerik tutulmaz; adımlar process_chains kayıtlarıdır.
+export const patientVisits = sqliteTable("patient_visits", {
+  reference: text("reference").primaryKey(),
+  patientCode: text("patient_code").notNull(),
+  entry: text("entry").notNull(),
+  appointmentRef: text("appointment_ref"),
+  branchUnit: text("branch_unit").notNull(),
+  careUnit: text("care_unit").notNull(),
+  bedId: text("bed_id"),
+  queueDay: text("queue_day").notNull(),
+  queueNo: integer("queue_no").notNull(),
+  provision: text("provision").notNull().default("bekliyor"),
+  status: text("status").notNull().default("acik"),
+  dischargeDecidedAt: integer("discharge_decided_at", { mode: "timestamp_ms" }),
+  dischargeDecidedBy: text("discharge_decided_by"),
+  outcome: text("outcome"),
+  openedBy: text("opened_by").notNull(),
+  openedAt: integer("opened_at", { mode: "timestamp_ms" }).notNull(),
+  closedAt: integer("closed_at", { mode: "timestamp_ms" }),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+  version: integer("version").notNull().default(1),
+}, (table) => [
+  uniqueIndex("patient_visits_one_open").on(table.patientCode).where(sql`status = 'acik'`),
+  uniqueIndex("patient_visits_queue").on(table.branchUnit, table.queueDay, table.queueNo),
+  index("patient_visits_care").on(table.careUnit, table.status),
+]);
+
+// Kurum ayarı: adımın sorumlu birimi ve hedef süresi. Satır yoksa ürün hedef süre üretmez.
+export const flowSettings = sqliteTable("flow_settings", {
+  stepKind: text("step_kind").primaryKey(),
+  unitCode: text("unit_code"),
+  targetMinutes: integer("target_minutes"),
+  updatedBy: text("updated_by").notNull(),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+});
+
+// Depo: malzeme kartı, parti (miat) bazında stok, hareket defteri ve istek ayrıntısı. İsteğin durumu process_chains kaydındadır.
+export const stockItems = sqliteTable("stock_items", {
+  code: text("code").primaryKey(),
+  name: text("name").notNull(),
+  unitLabel: text("unit_label").notNull(),
+  storeUnit: text("store_unit").notNull(),
+  minQty: integer("min_qty"),
+  maxQty: integer("max_qty"),
+  active: integer("active", { mode: "boolean" }).notNull().default(true),
+  createdBy: text("created_by").notNull(),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+  version: integer("version").notNull().default(1),
+});
+export const stockLots = sqliteTable("stock_lots", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  itemCode: text("item_code").notNull(),
+  lot: text("lot").notNull(),
+  expiresOn: text("expires_on"),
+  qty: integer("qty").notNull(),
+}, (table) => [uniqueIndex("stock_lots_item_lot").on(table.itemCode, table.lot)]);
+export const stockMovements = sqliteTable("stock_movements", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  itemCode: text("item_code").notNull(),
+  lot: text("lot").notNull(),
+  kind: text("kind").notNull(),
+  qty: integer("qty").notNull(),
+  reference: text("reference"),
+  actor: text("actor").notNull(),
+  at: integer("at", { mode: "timestamp_ms" }).notNull(),
+}, (table) => [index("stock_movements_item").on(table.itemCode, table.at), index("stock_movements_ref").on(table.reference)]);
+export const stockRequests = sqliteTable("stock_requests", {
+  chainReference: text("chain_reference").primaryKey(),
+  itemCode: text("item_code").notNull(),
+  qty: integer("qty").notNull(),
+  requesterUnit: text("requester_unit").notNull(),
+  approvedBy: text("approved_by"),
+  issuedBy: text("issued_by"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+}, (table) => [index("stock_requests_item").on(table.itemCode)]);

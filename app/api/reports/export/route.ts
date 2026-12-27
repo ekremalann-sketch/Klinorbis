@@ -1,3 +1,4 @@
+import { institutionOf, isMain, shiftIn, unitIn } from "../../../../lib/institution";
 import { demoEnabled } from "../../../../lib/automation-policy";
 import { redactPII } from "../../../../lib/privacy";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
@@ -11,19 +12,24 @@ import {
   workflowJobs,
 } from "../../../../db/schema";
 import { appendAudit } from "../../../../lib/audit";
-import { availableCapacity } from "../../../../lib/control-tower";
+import { bedSummary, capacityRows } from "../../../../lib/bed-truth";
+import { availableCapacity, REPORT_DEFINITIONS } from "../../../../lib/control-tower";
 import { enforceRateLimit, requireActor, securityResponse } from "../../../../lib/security";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
   try {
-    const actor = await requireActor(request);
+    const actor = await requireActor(request, "kurum");
     await enforceRateLimit(request, actor, "reports.export", 20, 60);
     const reportCode = new URL(request.url).searchParams.get("report") || "NETWORK_SUMMARY";
     if (["privacy_officer","security_officer"].includes(actor.role) && reportCode!=="NETWORK_SUMMARY") return Response.json({error:"Gözetim rolleri yalnız kimliksiz ağ özetini dışa aktarabilir."},{status:403});
     const db = getDb();
-    const [assignment] = await db.select().from(reportAssignments).where(eq(reportAssignments.reportCode, reportCode)).limit(1);
+    const [stored] = await db.select().from(reportAssignments).where(eq(reportAssignments.reportCode, reportCode)).limit(1);
+    const assignment = stored ?? REPORT_DEFINITIONS.find((r) => r.reportCode === reportCode);
+    const institution = institutionOf(actor);
+    if (!isMain(actor) && reportCode !== "CAPACITY") return Response.json({ error: "Bu rapor kurumunuzda kullanıma açık değil.", code: "INSTITUTION_MODULE_CLOSED" }, { status: 403 });
+    // Rapor tanımı ürünle gelir; tablodaki satır yalnız zamanlama ve atamayı taşır.
     if (!assignment) return Response.json({ error: "Rapor tanımı bulunamadı.", code: "NOT_FOUND" }, { status: 404 });
     if (!actor.canSeeAllUnits && !actor.unitCodes.length) {
       return Response.json({ error: "Rapor için etkin birim üyeliğiniz yok.", code: "REPORT_SCOPE_DENIED" }, { status: 403 });
@@ -34,15 +40,17 @@ export async function GET(request: Request) {
 
     const unitCodes = actor.canSeeAllUnits ? null : actor.unitCodes;
     const real = !demoEnabled();
-    const [capacity, transfers, shifts, jobs] = await Promise.all([
-      db.select().from(capacitySnapshots).where(and(unitCodes?.length ? inArray(capacitySnapshots.unitCode, unitCodes) : undefined, real ? sql`facility_code not in (select code from facilities where name like '%Pilot%')` : undefined)).orderBy(asc(capacitySnapshots.facilityCode), asc(capacitySnapshots.unitCode)),
-      db.select().from(transferRequests).where(and(unitCodes?.length ? inArray(transferRequests.requestedUnitCode, unitCodes) : undefined, real ? eq(transferRequests.training, false) : undefined)).orderBy(desc(transferRequests.updatedAt)).limit(500),
-      db.select().from(staffShifts).where(and(unitCodes?.length ? inArray(staffShifts.unitCode, unitCodes) : undefined, real ? sql`facility_code not in (select code from facilities where name like '%Pilot%')` : undefined)).orderBy(asc(staffShifts.facilityCode), asc(staffShifts.unitCode)),
+    const [rawCapacity, truth, transfers, shifts, jobs] = await Promise.all([
+      db.select().from(capacitySnapshots).where(and(unitCodes?.length ? unitIn(capacitySnapshots.unitCode, unitCodes) : undefined, real ? sql`facility_code not in (select code from facilities where name like '%Pilot%')` : undefined)).orderBy(asc(capacitySnapshots.facilityCode), asc(capacitySnapshots.unitCode)),
+      bedSummary(db, institution, unitCodes),
+      db.select().from(transferRequests).where(and(unitCodes?.length ? unitIn(transferRequests.requestedUnitCode, unitCodes) : undefined, real ? eq(transferRequests.training, false) : undefined)).orderBy(desc(transferRequests.updatedAt)).limit(500),
+      db.select().from(staffShifts).where(and(shiftIn(staffShifts.facilityCode, institution), unitCodes?.length ? unitIn(staffShifts.unitCode, unitCodes) : undefined, real ? sql`facility_code not in (select code from facilities where name like '%Pilot%')` : undefined)).orderBy(asc(staffShifts.facilityCode), asc(staffShifts.unitCode)),
       db.select().from(workflowJobs).where(and(
-        unitCodes?.length ? inArray(workflowJobs.ticketReference, db.select({reference:tickets.reference}).from(tickets).where(inArray(tickets.unitCode, unitCodes))) : undefined,
+        unitCodes?.length ? inArray(workflowJobs.ticketReference, db.select({reference:tickets.reference}).from(tickets).where(unitIn(tickets.unitCode, unitCodes))) : undefined,
         real ? sql`coalesce(ticket_reference, '') not in (select reference from tickets where channel = 'Canlı Pilot' or reference like 'S2S-%')` : undefined,
       )).orderBy(desc(workflowJobs.createdAt)).limit(500),
     ]);
+    const capacity = truth.installed ? capacityRows(truth, institution) : rawCapacity.map((row) => ({ ...row, available: availableCapacity(row) }));
 
     const csv = buildCsv(reportCode, capacity, transfers, shifts, jobs);
     await appendAudit(db, { actor: actor.email, action: "report.export", resource: reportCode, detail: `scope:${actor.canSeeAllUnits ? "network" : actor.unitCodes.join(",")}; rows:${csv.rows}` });
@@ -62,7 +70,7 @@ export async function GET(request: Request) {
 
 function buildCsv(
   reportCode: string,
-  capacity: Array<typeof capacitySnapshots.$inferSelect>,
+  capacity: Array<Omit<typeof capacitySnapshots.$inferSelect, "id"> & { available: number }>,
   transfers: Array<typeof transferRequests.$inferSelect>,
   shifts: Array<typeof staffShifts.$inferSelect>,
   jobs: Array<typeof workflowJobs.$inferSelect>,
@@ -70,7 +78,7 @@ function buildCsv(
   if (reportCode === "CAPACITY" || reportCode === "DISCHARGE") {
     const rows = capacity
       .filter((row) => reportCode !== "DISCHARGE" || row.dischargeForecast > 0)
-      .map((row) => [row.facilityCode, row.unitCode, row.resourceLabel, row.total, row.occupied, row.reserved, row.blocked, row.cleaning, row.staffed, availableCapacity(row), row.dischargeForecast, row.incoming, row.outgoing, row.status, iso(row.updatedAt)]);
+      .map((row) => [row.facilityCode, row.unitCode, row.resourceLabel, row.total, row.occupied, row.reserved, row.blocked, row.cleaning, row.staffed, row.available, row.dischargeForecast, row.incoming, row.outgoing, row.status, iso(row.updatedAt)]);
     return csvRows(["Hastane", "Birim", "Kaynak", "Toplam", "Dolu", "Rezerve", "Bloke", "Temizlik", "Personelli", "Uygun", "Taburculuk tahmini", "Gelen", "Çıkan", "Durum", "Güncelleme"], rows);
   }
   if (reportCode === "TRANSFER") {
@@ -81,13 +89,13 @@ function buildCsv(
   }
   if (reportCode === "SHIFT") {
     return csvRows(
-      ["Hastane", "Birim", "Pilot ekip", "Rol", "Vardiya", "Durum", "Devir", "Başlangıç", "Bitiş", "Güncelleme"],
+      ["Hastane", "Birim", "Ekip", "Rol", "Vardiya", "Durum", "Devir", "Başlangıç", "Bitiş", "Güncelleme"],
       shifts.map((row) => [row.facilityCode, row.unitCode, row.staffLabel, row.role, row.shiftCode, row.status, row.handoffTo || "", iso(row.startedAt), iso(row.endsAt), iso(row.updatedAt)]),
     );
   }
   if (reportCode === "AUTOMATION") {
     return csvRows(
-      ["İş", "Kural", "Kayıt", "Durum", "Deneme", "Azami deneme", "Worker", "Son hata", "Oluşturma", "Tamamlanma"],
+      ["İş", "Kural", "Kayıt", "Durum", "Deneme", "Azami deneme", "Çalıştıran", "Son hata", "Oluşturma", "Tamamlanma"],
       jobs.map((row) => [row.jobKey, row.ruleCode, row.ticketReference || "", row.status, row.attempts, row.maxAttempts, row.lockedBy || "", row.lastError || "", iso(row.createdAt), iso(row.completedAt)]),
     );
   }
@@ -96,7 +104,7 @@ function buildCsv(
     ["Kapasite satırı", capacity.length],
     ["Toplam kaynak", capacity.reduce((sum, row) => sum + row.total, 0)],
     ["Dolu kaynak", capacity.reduce((sum, row) => sum + row.occupied, 0)],
-    ["Uygun kaynak", capacity.reduce((sum, row) => sum + availableCapacity(row), 0)],
+    ["Uygun kaynak", capacity.reduce((sum, row) => sum + row.available, 0)],
     ["Taburculuk tahmini", capacity.reduce((sum, row) => sum + row.dischargeForecast, 0)],
     ["Açık transfer", transfers.filter((row) => !["completed", "rejected"].includes(row.status)).length],
     ["Hekim kabulü", transfers.filter((row) => ["accepted", "scheduled", "transport_assigned", "in_transit", "completed"].includes(row.status)).length],

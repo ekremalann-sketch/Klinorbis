@@ -1,6 +1,5 @@
 "use client";
 // "Operasyon": operasyon yöneticisinin ilk bakışı — yalnız müdahale gerektirenler. Ayrıntılı pano istenince açılır.
-// Entegrasyon ve sistem ayarları burada yer almaz (Diğer ekranlar altında).
 import { StaleBanner, StateBox, useLive } from "./work-ui";
 
 type Item = { reference: string; kind: "engel" | "yukselme" | "yardim" | "sahipsiz"; title: string; unitName: string; location: string | null; reason: string; lateMinutes: number; owner: string; next: string; link: string };

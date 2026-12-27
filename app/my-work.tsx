@@ -11,11 +11,11 @@ export type WorkTask = {
   blockedReason: string | null; helpRequested: boolean; escalationLevel: number;
   action: "accept" | "start" | "complete" | "approve" | "inspect" | "open" | "wait" | "none"; actionLabel: string; why: string;
   flow: { reference: string; title: string; step: number; steps: number; approval: boolean } | null; nextStep: string | null; link: string;
-  inspection: { cleanedBy: string; flow: string } | null;
+  inspection: { cleanedBy: string; flow: string } | null; note?: string | null; source?: string;
 };
 type ReqType = { code: string; label: string; hint: string; fields: ("location" | "target" | "device")[]; clinicalNote: string | null; fault: boolean; unit: { code: string; name: string }; dispatcher: string | null };
 type Data = {
-  mine: WorkTask[]; available: WorkTask[]; teamCount: number;
+  mine: WorkTask[]; available: WorkTask[]; teamCount: number; chains?: WorkChain[];
   handoffs: { id: number; task: WorkTask | null; note: string | null }[];
   faults: { reference: string; category: string; status: string; createdAt: string }[];
   canReportFault: boolean; myUnits: { code: string; name: string }[];
@@ -35,6 +35,22 @@ const AFTER: Record<string, string> = {
   complete: "İş tamamlandı. Akışın sonraki adımı ilgili birime iletildi.",
   approve: "Onay verildi; akış sonraki adıma geçti.",
 };
+
+export type WorkChain = { reference: string; title: string; status: string; currentUnitName: string; currentOwnerLabel: string | null; isMine: boolean; openedByMe: boolean; slaRemainingMin: number | null; slaBreached: boolean; allowedActions: string[]; waitingFor: string | null; openPath: string };
+const CHAIN_STATUS: Record<string, string> = { acik: "Kabul bekliyor", islemde: "İşlemde", onay_bekliyor: "Onay bekliyor" };
+/** Süreç izleme ve hasta akışı kayıtları: aynı kayıt, tek kaynak; işlem kaydın kendi ekranında yapılır. */
+export function ChainCards({ title, hint, chains }: { title: string; hint: string; chains: WorkChain[] }) {
+  if (!chains.length) return null;
+  return <div className="wk-group" id="wk-chains">
+    <h3>{title} <span className="wk-count">{chains.length}</span></h3>
+    <p className="wk-note">{hint}</p>
+    {chains.map((c) => <article key={c.reference} className={`wk-card wk-card-compact${c.slaBreached ? " wk-late" : ""}`} aria-label={c.title}>
+      <header><b>{c.title}</b><span className="wk-tag">{CHAIN_STATUS[c.status] ?? c.status}</span></header>
+      <p className="wk-meta">{c.reference} · {c.currentUnitName} · {c.isMine ? "Sizde" : c.currentOwnerLabel ?? "Sahipsiz"}{c.slaRemainingMin !== null ? ` · ${c.slaBreached ? "⚠ " : ""}${dueText(c.slaRemainingMin, c.slaBreached)}` : ""}</p>
+      <div className="wk-actions"><a className={c.allowedActions.length ? "wk-primary" : "wk-secondary"} href={c.openPath} onClick={(e) => { e.preventDefault(); go(c.openPath); }}>{c.allowedActions.length ? "Aç ve işlem yap" : "Kaydı aç"}</a></div>
+    </article>)}
+  </div>;
+}
 
 export function MyWork() {
   const live = useLive<Data>("/api/my-work");
@@ -116,6 +132,7 @@ export function MyWork() {
                   {t.link && <button type="button" onClick={() => go(t.link)}>Kaydı aç</button>}
                 </>} />)}
           </div>
+          <ChainCards title="Süreç ve hasta akışı işleri" hint="Biriminizde bekleyen, üzerinizde olan veya sizin açtığınız kayıtlar." chains={d.chains ?? []} />
           {d.requests.length > 0 && <div className="wk-group">
             <h3>Açtığım talepler <span className="wk-count">{d.requests.length}</span></h3>
             {d.requests.map((r) => <article key={r.reference} className="wk-card wk-card-compact">
@@ -210,6 +227,7 @@ export function MyWork() {
           {(d?.requestTypes.find((g) => g.group === reqGroup)?.types ?? []).map((t) => <label key={t.code}><input type="radio" name="req" checked={req.type === t.code} onChange={() => setReq({ ...req, type: t.code })} />
             <span><b>{t.label}</b><small className="wk-sub">{t.hint} · <em>{t.unit.name}</em></small></span></label>)}
         </fieldset>
+        {!req.type && <p className="wk-hint" role="status">Göndermek için önce ne gerektiğini seçin.</p>}
         {(() => { const t = d?.requestTypes.flatMap((g) => g.types).find((x) => x.code === req.type); if (!t) return null; return <>
           <p className="wk-route" role="status">→ <b>{t.unit.name}</b> birimine gider. {t.dispatcher ? <>İşi birim sorumlusu <b>{t.dispatcher}</b> dağıtır.</> : <>Birim sorumlusu tanımlı değil; birim ekibi görür.</>}</p>
           {t.clinicalNote && <p className="wk-hint">{t.clinicalNote}</p>}
@@ -217,6 +235,7 @@ export function MyWork() {
           {t.fields.includes("target") && <label className="wk-field"><span>Nereye <Req /></span><input maxLength={24} value={req.targetLocation} onChange={(e) => setReq({ ...req, targetLocation: e.target.value })} placeholder="ör. Radyoloji BT" /></label>}
           {t.fields.includes("device") && <label className="wk-field"><span>Cihaz / demirbaş kodu <Opt /></span><input maxLength={24} value={req.deviceCode} onChange={(e) => setReq({ ...req, deviceCode: e.target.value })} placeholder="etiketin üstündeki kod" /></label>}
           <label className="wk-field"><span>Kısa not <Opt /></span><input maxLength={300} value={req.note} onChange={(e) => setReq({ ...req, note: e.target.value })} placeholder="ör. Alarm veriyor" /></label>
+          {t.fields.includes("target") && (!req.location.trim() || !req.targetLocation.trim()) && <p className="wk-hint" role="status">Göndermek için “Nereden” ve “Nereye” alanlarını doldurun.</p>}
           <small className="wk-hint">Hasta adı, kimlik veya şifre yazmayın. Hasta güvenliği risk altındaysa önce birim prosedürünü uygulayın.</small>
         </>; })()}
       </FormDialog>
@@ -240,12 +259,13 @@ export function TaskCard({ task: t, busy, onPrimary, secondary, extra }: { task:
         <span className={`wk-prio wk-prio-${t.priority === "Acil" ? "high" : t.priority === "Yüksek" ? "mid" : "low"}`}>{t.priority}</span>
       </header>
       <dl className="wk-facts">
-        <div><dt>Kayıt</dt><dd><a href={t.link} onClick={e => { e.preventDefault(); window.dispatchEvent(new CustomEvent("klinorbis:go", {detail:t.link})); }}>{t.reference} · İşi aç</a></dd></div>
+        <div><dt>Kayıt</dt><dd><a href={t.link || undefined} onClick={e => { e.preventDefault(); if (t.link) window.dispatchEvent(new CustomEvent("klinorbis:go", {detail:t.link})); }}>{t.reference}</a></dd></div>
         <div><dt>Nerede</dt><dd>{t.location ?? t.unitName}</dd></div>
         <div><dt>Kimde</dt><dd>{t.owner ? t.owner.label : "Sahipsiz"}</dd></div>
         {due && <div><dt>Hedef</dt><dd className={t.overdue ? "wk-overdue" : ""}>{t.overdue ? "⚠ " : ""}{due}</dd></div>}
         {t.flow && <div><dt>Akış</dt><dd>{t.flow.title} · {t.flow.step}/{t.flow.steps}</dd></div>}
       </dl>
+      {t.note && <p className="wk-meta"><b>Not:</b> {t.note}</p>}
       {t.blockedReason && <p className="wk-flag">Engel: {t.blockedReason}</p>}
       {t.helpRequested && <p className="wk-flag wk-flag-info">Yardım istendi</p>}
       {t.nextStep && <p className="wk-next"><span>Sonraki adım:</span> {t.nextStep}</p>}

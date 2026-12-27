@@ -1,4 +1,4 @@
-import { demoEnabled } from "./automation-policy";
+import { demoEnabled, demoWritesAllowed } from "./automation-policy";
 import { and, asc, eq, sql } from "drizzle-orm";
 import type { getDb } from "../db";
 import {
@@ -67,13 +67,15 @@ const SHIFT_SEED = [
 ] as const;
 
 const REPORT_SEED = [
-  ["RPT-NETWORK", "NETWORK_SUMMARY", "Hastane ağı operasyon özeti", "network", null, null, "Operasyon Yöneticisi", "Her 20 saniye · pilot", "dashboard+csv"],
-  ["RPT-CAPACITY", "CAPACITY", "Kapasite, yatak ve kaynak uygunluğu", "network", null, "YTK", "Yatak Yönetim Koordinatörü", "Her 20 saniye · pilot", "dashboard+csv"],
-  ["RPT-TRANSFER", "TRANSFER", "Sevk ve otomatik karar sonuçları", "network", null, "TRF", "Transfer Merkezi Koordinatörü", "Her 20 saniye · pilot", "dashboard+csv"],
-  ["RPT-DISCHARGE", "DISCHARGE", "Taburculuk tahmini ve darboğazlar", "network", null, "TBR", "Taburculuk Koordinasyon Rolü", "Her 20 saniye · pilot", "dashboard+csv"],
-  ["RPT-SHIFT", "SHIFT", "Vardiya, devir ve birim kapsaması", "network", null, null, "Operasyon Yöneticisi", "Her 20 saniye · pilot", "dashboard+csv"],
-  ["RPT-AUTOMATION", "AUTOMATION", "Otomasyon, retry ve karantina", "network", null, null, "Bilgi Teknolojileri", "Her 20 saniye · pilot", "dashboard+csv"],
+  ["RPT-NETWORK", "NETWORK_SUMMARY", "Hastane ağı operasyon özeti", "network", null, null, "Operasyon Yöneticisi", "Her 20 saniye", "dashboard+csv"],
+  ["RPT-CAPACITY", "CAPACITY", "Kapasite, yatak ve kaynak uygunluğu", "network", null, "YTK", "Yatak Yönetim Koordinatörü", "Her 20 saniye", "dashboard+csv"],
+  ["RPT-TRANSFER", "TRANSFER", "Sevk ve yetkili karar sonuçları", "network", null, "TRF", "Transfer Merkezi Koordinatörü", "Her 20 saniye", "dashboard+csv"],
+  ["RPT-DISCHARGE", "DISCHARGE", "Taburculuk tahmini ve darboğazlar", "network", null, "TBR", "Taburculuk Koordinasyon Rolü", "Her 20 saniye", "dashboard+csv"],
+  ["RPT-SHIFT", "SHIFT", "Vardiya, devir ve birim kapsaması", "network", null, null, "Operasyon Yöneticisi", "Her 20 saniye", "dashboard+csv"],
+  ["RPT-AUTOMATION", "AUTOMATION", "Otomasyon, retry ve karantina", "network", null, null, "Bilgi Teknolojileri", "Her 20 saniye", "dashboard+csv"],
 ] as const;
+/** Rapor tanımları: gerçek kurulumda tablo boşken de rapor indirilebilir. */
+export const REPORT_DEFINITIONS = REPORT_SEED.map(([reference, reportCode, title, scopeType, facilityCode, unitCode, assignedRole]) => ({ reference, reportCode: reportCode as string, title, scopeType: scopeType as string, facilityCode, unitCode: unitCode as string | null, assignedRole }));
 
 const TRANSFER_BASELINE = [
   ["XFR-PILOT-001", "KRM-PİLOT-01", "Kurum-A", "F01", "YOG", "ICU_BED", "Yoğun bakım yatağı", "Acil", "awaiting_decision", "human_decision_required", "Kapasite bilgisi hazır; kabul veya ret kararı yetkili hekimde (eğitim senaryosu)."],
@@ -128,7 +130,7 @@ export type ControlTowerHeartbeat = {
 };
 
 export async function ensureControlTowerBaseline(db: Db, at = new Date()) {
-  if (!demoEnabled()) return;
+  if (!demoWritesAllowed()) return;
   const seedState = globalThis as typeof globalThis & { __KLINORBIS_CONTROL_TOWER_SEEDED?: boolean };
   if (seedState.__KLINORBIS_CONTROL_TOWER_SEEDED) return;
   // Eski sürümlerde gerçek kurumu andıran kampüs adları vardı; kurgusal adlarla güncellenir.
@@ -200,7 +202,7 @@ export async function ensureControlTowerBaseline(db: Db, at = new Date()) {
 }
 
 export async function advanceControlTower(db: Db, at = new Date()): Promise<ControlTowerHeartbeat> {
-  if (!demoEnabled()) return { ...currentControlTowerHeartbeat(at), enabled: false };
+  if (!demoWritesAllowed()) return { ...currentControlTowerHeartbeat(at), enabled: false };
   await ensureControlTowerBaseline(db, at);
   const cycle = Math.floor(at.getTime() / CYCLE_MS);
   const cycleStartedAt = cycle * CYCLE_MS;
@@ -483,7 +485,7 @@ function statusLabel(status: string) {
 
 function controlRule(index: number) {
   return [
-    "Kurum sistemi → sevk talebi", "Talep → kapasite matrisi", "Kapasite + vardiya + blokaj → otomatik karar",
+    "Kurum sistemi → sevk talebi", "Talep → kapasite matrisi", "Kapasite + vardiya + blokaj → insan onayı için özet",
     "Karar → kabul veya alternatif kampüs", "Kabul → transport ve varış penceresi", "Plan → sevk başlangıcı",
     "Sevk → kapalı döngü izleme", "Devir → kaynak ve görev kapanışı", "Sonuç → rapor metrikleri", "Döngü → sonraki sistem olayı",
   ][index] || "Kapasite otomasyon adımı";

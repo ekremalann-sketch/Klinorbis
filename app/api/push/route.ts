@@ -10,7 +10,7 @@ export const dynamic = "force-dynamic";
 // POST → subscribe {endpoint} | unsubscribe {endpoint} | test (kişinin kendisine deneme bildirimi)
 export async function GET(request: Request) {
   try {
-    const actor = await requireActor(request);
+    const actor = await requireActor(request, "kurum");
     await enforceRateLimit(request, actor, "push.read", 60, 60);
     const vapid = vapidConfig();
     return Response.json({ configured: Boolean(vapid), publicKey: vapid?.publicKey ?? null, devices: await deviceCount(actor.email) }, { headers: { "cache-control": "no-store, private" } });
@@ -23,7 +23,7 @@ export async function POST(request: Request) {
   try {
     assertJsonRequest(request, 2048);
     assertBrowserMutation(request);
-    const actor = await requireActor(request);
+    const actor = await requireActor(request, "kurum");
     await enforceRateLimit(request, actor, "push.write", 10, 60);
     if (!vapidConfig()) throw new SecurityError(503, "Telefon bildirimi bu kurulumda henüz açılmadı. Sistem yöneticisi bildirim anahtarlarını eklemeli.", "PUSH_NOT_CONFIGURED");
     const body = await request.json() as { action?: unknown; endpoint?: unknown };

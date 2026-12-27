@@ -1,3 +1,4 @@
+import { institutionsOfStaff, MAIN_INSTITUTION } from "./institution";
 import {auditHeadConflict} from "./audit";
 import { redactPII } from "./privacy";
 import { and, eq, gt, sql } from "drizzle-orm";
@@ -13,6 +14,8 @@ export type RequestActor = {
   /** K14: birimdeki iş rolü metinleri (ör. "Temizlik personeli"); menü sadeleştirmesi için. */
   unitRoles?: string[];
   canSeeAllUnits: boolean;
+  /** Kişinin çalıştığı kurum; yoksa ana kurum (lib/institution.ts). */
+  institution?: string;
 };
 
 export class SecurityError extends Error {
@@ -74,7 +77,9 @@ export function assertBrowserMutation(request: Request) {
   }
 }
 
-export async function requireActor(request: Request): Promise<RequestActor> {
+/** scope "ana" (varsayılan): uçta kurum ayrımı yoktur, yalnız ana kurum personeli kullanır. "kurum": uç kendi okuma ve
+ *  yazmalarını oturumun kurumuyla süzer. Yeni uç açıkça "kurum" demedikçe başka kuruma kapalıdır. */
+export async function requireActor(request: Request, scope: "ana" | "kurum" = "ana"): Promise<RequestActor> {
   if (new URL(request.url).hostname.endsWith(".workers.dev")) throw new SecurityError(403,"Yalnız yayın adresinden erişilebilir.","UNTRUSTED_ORIGIN");
   const db = getDb();
   const headerEmail = request.headers.get("oai-authenticated-user-email")?.trim().toLowerCase();
@@ -97,8 +102,12 @@ export async function requireActor(request: Request): Promise<RequestActor> {
   const [account] = await db.select().from(staffAccounts).where(and(eq(staffAccounts.email, email), eq(staffAccounts.active, true))).limit(1);
   if (!account) throw new SecurityError(403, "Bu kullanıcıya KLINORBIS görevi atanmadı.", "NO_ROLE");
   const memberships = await db.select().from(unitMemberships).where(and(eq(unitMemberships.email, email), eq(unitMemberships.active, true)));
+  const institutions = await institutionsOfStaff(db, email);
+  const institution = institutions.includes(MAIN_INSTITUTION) ? MAIN_INSTITUTION : institutions[0];
+  if (scope === "ana" && institution !== MAIN_INSTITUTION) throw new SecurityError(403, "Bu bölüm kurumunuzda kullanıma açık değil.", "INSTITUTION_MODULE_CLOSED");
   return {
     email,
+    institution,
     label: account.displayLabel,
     role: account.systemRole as SystemRole,
     unitCodes: memberships.map((membership) => membership.unitCode),
@@ -178,17 +187,17 @@ export function automationConnectorStatus() {
   return [
     {
       id: "klinorbis-worker",
-      name: "KLINORBIS Flow Engine",
-      provider: "Cloudflare Worker + D1",
+      name: "İş akışı motoru",
+      provider: "Klinorbis",
       state: "active",
       truthLabel: "Canlı ve kalıcı",
       configuration: { endpointConfigured: true, signingKeyConfigured: true },
-      detail: "Ana iş kuralları, kuyruk, idempotency, retry ve denetim bu motor üzerinde çalışır.",
+      detail: "İş kuralları, kuyruk, yeniden deneme ve denetim kaydı bu motorda çalışır.",
     },
     {
       id: "capacity-orchestrator",
       name: "Kapasite ve Sevk Karar Motoru",
-      provider: "KLINORBIS Worker + D1",
+      provider: "Klinorbis",
       state: "active",
       truthLabel: "Kapasite iş akışı altyapısı",
       configuration: { endpointConfigured: true, signingKeyConfigured: true },
@@ -196,23 +205,23 @@ export function automationConnectorStatus() {
     },
     {
       id: "n8n-self-hosted",
-      name: "Self-hosted n8n adaptörü",
-      provider: "n8n",
+      name: "Kurum içi entegrasyon katmanı",
+      provider: "Kurum sunucusu",
       state: n8nConfigured ? "connected" : "adapter_ready",
       truthLabel: n8nConfigured
         ? "Bağlantı yapılandırıldı"
         : schedulerSigningReady
-          ? "İmzalı zamanlayıcı hazır · n8n adresi yok"
+          ? "İmzalı zamanlayıcı hazır · sunucu adresi yok"
           : "Adaptör hazır · sunucu adresi yok",
       configuration: {
         endpointConfigured: Boolean(config.webhookUrl),
         signingKeyConfigured: Boolean(config.sharedSecret),
       },
       detail: n8nConfigured
-        ? "Kimliksiz olay metadatası imzalı webhook ile kurum içi n8n orkestrasyonuna gönderilebilir."
+        ? "Kimliksiz olay metadatası imzalı webhook ile kurum içi entegrasyon katmanına gönderilebilir."
         : schedulerSigningReady
-          ? "Makineden makineye ajan tetikleyicisinin HMAC anahtarı üretimde hazır; dış n8n sunucu URL'si tanımlanana kadar bağlı sayılmaz."
-          : "İçe aktarılabilir akış paketi ve imzalı webhook sözleşmesi hazır; harici n8n çalışıyor gibi gösterilmez.",
+          ? "Makineden makineye ajan tetikleyicisinin HMAC anahtarı üretimde hazır; entegrasyon sunucusunun adresi tanımlanana kadar bağlı sayılmaz."
+          : "İçe aktarılabilir akış paketi ve imzalı webhook sözleşmesi hazır; sunucu adresi tanımlanmadan bağlı sayılmaz.",
     },
     {
       id: "hospital-pbx",

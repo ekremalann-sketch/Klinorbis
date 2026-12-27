@@ -11,6 +11,7 @@ import { findUnit } from "../../../lib/hospital-units";
 import { ensureOperationalSeed } from "../../../lib/operations";
 import { EMERGENCY_NOTICE_TEXT, redactPII, staffUrgentFlag, validPatientAlias } from "../../../lib/privacy";
 import { assertBrowserMutation, assertJsonRequest, cleanText, enforceRateLimit, requireActor, securityResponse } from "../../../lib/security";
+import { unitIn } from "../../../lib/institution";
 
 export const dynamic = "force-dynamic";
 
@@ -23,7 +24,7 @@ export async function GET(request: Request) {
     const rows = actor.canSeeAllUnits
       ? await db.select().from(callSessions).where(demoEnabled() ? undefined : sql`training = 0`).orderBy(desc(callSessions.lastMessageAt)).limit(50)
       : actor.unitCodes.length
-        ? await db.select().from(callSessions).where(and(inArray(callSessions.unitCode, actor.unitCodes), demoEnabled() ? undefined : sql`training = 0`)).orderBy(desc(callSessions.lastMessageAt)).limit(50)
+        ? await db.select().from(callSessions).where(and(unitIn(callSessions.unitCode, actor.unitCodes), demoEnabled() ? undefined : sql`training = 0`)).orderBy(desc(callSessions.lastMessageAt)).limit(50)
         : [];
     const references = rows.map((row) => row.reference);
     const messages = references.length ? await db.select().from(callMessages).where(inArray(callMessages.callReference, references)) : [];

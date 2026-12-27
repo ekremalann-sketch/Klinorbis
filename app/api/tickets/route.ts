@@ -2,7 +2,7 @@ import { recordRead } from "../../../lib/read-audit";
 import { oversightView } from "../../../lib/oversight-view";
 import { demoEnabled } from "../../../lib/automation-policy";
 import { requireOperationalWriter } from "../../../lib/security";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { getDb } from "../../../db";
 import { patientCoordination, approvals, automationEvents, operationalTasks, ticketEvents, tickets, workflowJobs } from "../../../db/schema";
 import { appendAudit } from "../../../lib/audit";
@@ -25,6 +25,7 @@ import { buildStructuredSubject } from "../../../lib/structured-forms";
 import { requestTypeByCode, renderMessage } from "../../../lib/patient-access";
 import { queueNotification } from "../../../lib/patient-access-store";
 import { startFromEvent } from "../../../lib/playbook-store";
+import { unitIn } from "../../../lib/institution";
 
 export const dynamic = "force-dynamic";
 
@@ -42,7 +43,7 @@ export async function GET(request: Request) {
     const rows = actor.canSeeAllUnits
       ? await db.select().from(tickets).where(demoEnabled() ? undefined : sql`channel != 'Canlı Pilot' and reference not like 'S2S-%'`).orderBy(desc(tickets.updatedAt)).limit(200)
       : actor.unitCodes.length
-        ? await db.select().from(tickets).where(and(inArray(tickets.unitCode, actor.unitCodes), demoEnabled() ? undefined : sql`channel != 'Canlı Pilot' and reference not like 'S2S-%'`)).orderBy(desc(tickets.updatedAt)).limit(200)
+        ? await db.select().from(tickets).where(and(unitIn(tickets.unitCode, actor.unitCodes), demoEnabled() ? undefined : sql`channel != 'Canlı Pilot' and reference not like 'S2S-%'`)).orderBy(desc(tickets.updatedAt)).limit(200)
         : [];
     await recordRead(actor,"tickets:list");
     return Response.json(oversightView(actor,{ tickets: rows }), { headers: { "cache-control": "no-store, private" } });

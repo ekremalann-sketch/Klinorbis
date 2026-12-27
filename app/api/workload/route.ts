@@ -9,7 +9,7 @@ export const dynamic = "force-dynamic";
 // POST assign {reference, email} → işi birimdeki kişiye ata (birim sorumlusu veya operasyon yöneticisi; kişiye bildirim gider)
 export async function GET(request: Request) {
   try {
-    const actor = await requireActor(request);
+    const actor = await requireActor(request, "kurum");
     await enforceRateLimit(request, actor, "workload.read", 60, 60);
     if (!["operations_manager", "unit_manager"].includes(actor.role)) throw new SecurityError(403, "İş yükü ekranını birim sorumlusu ve operasyon yöneticisi görür.", "MANAGER_REQUIRED");
     return Response.json(await workloadView(getDb(), actor), { headers: { "cache-control": "no-store, private" } });
@@ -22,7 +22,7 @@ export async function POST(request: Request) {
   try {
     assertJsonRequest(request, 2048);
     assertBrowserMutation(request);
-    const actor = await requireActor(request);
+    const actor = await requireActor(request, "kurum");
     requireOperationalWriter(actor);
     await enforceRateLimit(request, actor, "workload.write", 60, 60);
     const body = await request.json() as { action?: unknown; reference?: unknown; email?: unknown; confirmOffShift?: unknown; confirmReassign?: unknown };

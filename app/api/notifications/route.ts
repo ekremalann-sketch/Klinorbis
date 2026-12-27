@@ -1,6 +1,7 @@
 import { getDb } from "../../../db";
 import { escalateOverdueTasks } from "../../../lib/escalation";
 import { escalateCoordJobs } from "../../../lib/coord-escalation";
+import { institutionOf } from "../../../lib/institution";
 import { listNotifications, markNotificationsRead } from "../../../lib/notifications";
 import { assertBrowserMutation, assertJsonRequest, enforceRateLimit, requireActor, SecurityError, securityResponse } from "../../../lib/security";
 
@@ -14,11 +15,12 @@ let lastSweep = 0;
 
 export async function GET(request: Request) {
   try {
-    const actor = await requireActor(request);
+    const actor = await requireActor(request, "kurum");
     await enforceRateLimit(request, actor, "notifications.read", 120, 60);
     const db = getDb();
     if (Date.now() - lastSweep > 60_000) { lastSweep = Date.now(); await escalateOverdueTasks(db).catch(() => undefined); await escalateCoordJobs(db).catch(() => undefined); }
-    return Response.json(await listNotifications(db, actor.email), { headers: { "cache-control": "no-store, private" } });
+    const data = await listNotifications(db, actor.email);
+    return Response.json({ ...data, actor: { label: actor.label, role: actor.role, unitCodes: actor.unitCodes, unitRoles: actor.unitRoles, institution: institutionOf(actor) } }, { headers: { "cache-control": "no-store, private" } });
   } catch (error) {
     return securityResponse(error, request);
   }
@@ -28,7 +30,7 @@ export async function POST(request: Request) {
   try {
     assertJsonRequest(request, 4096);
     assertBrowserMutation(request);
-    const actor = await requireActor(request);
+    const actor = await requireActor(request, "kurum");
     await enforceRateLimit(request, actor, "notifications.write", 60, 60);
     const body = await request.json() as { action?: unknown; ids?: unknown };
     const db = getDb();

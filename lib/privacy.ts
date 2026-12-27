@@ -12,16 +12,33 @@ function validCard(value: string) {
   }, 0);
   return sum % 10 === 0;
 }
+const I = "[iıİI]";
+const KIMLIK = `k${I}ml${I}(?:k|ğ)\\p{L}{0,6}`;
+const TC = "t\\.?\\s*c\\.?(?:['’]\\p{L}{1,4})?";
+const FILLER = "(?:\\s+\\p{L}{1,12}\\.?){0,3}";
+const SEP = "\\s*[:=#-]?\\s*";
+const TCKN_LABEL_RE = new RegExp(`(?<![\\p{L}\\p{N}])((?:(?:${TC}|tckn|${KIMLIK})${FILLER}|hasta\\p{L}{0,4}(?:\\s+(?:no|numaras${I}|kodu|tc))?)${SEP})(?:\\d[ -]?){10}\\d(?!\\d)`, "giu");
+const TCKN_DOTTED_RE = new RegExp(`(?<![\\p{L}\\p{N}])((?:(?:${TC}\\s*)?${KIMLIK}|tckn)${FILLER}${SEP})(?:\\d[ .-]?){10}\\d(?!\\d)`, "giu");
 export function redactPII(input: string): RedactionResult {
   let maskedText = input.normalize("NFC"); const detected: string[] = [];
   const mark = (type: string, token: string) => { detected.push(type); return token; };
-  // Unicode boundaries avoid leaking the Turkish part of an email address.
-  maskedText = maskedText.replace(/[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+\.[\p{L}]{2,}/gu, () => mark("E-POSTA", "[EMAIL_MASKED]"));
+  // Kayıt numarası (ZYR-20261227-1234A2) telefon ve kart kalıbına benzer; önce ayrılır, maskelemeden sonra yerine konur.
+  const references: string[] = [];
+  maskedText = maskedText.replace(/\b(?:ZYR|ZNC|KLT|SKS|ATK|DOK|TLP|TSK|SIM|GRS)-(?:[A-Z]+-)*20\d{6}-[A-Z0-9]{4,8}\b/g, (value) => { references.push(value); return `\u0001${String.fromCharCode(0xe000 + references.length - 1)}\u0001`; });
+  // Unicode boundaries avoid leaking the Turkish part of an email address without backtracking.
+  if (maskedText.includes("@")) {
+    maskedText = maskedText.replace(/(?<![\p{L}\p{N}._%+-])[\p{L}\p{N}._%+-]{1,64}@[\p{L}\p{N}-]{1,63}(?:\.[\p{L}\p{N}-]{1,63}){1,8}/gu, () => mark("E-POSTA", "[EMAIL_MASKED]"));
+  }
   maskedText = maskedText.replace(/\b[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]){11,30}\b/gi, () => mark("IBAN", "[IBAN_MASKED]"));
+  // Etiketli 11 hane, sağlama toplamı geçersiz olsa da maskelenir ("TC no", "T.C. kimlik numaram", "hasta 123…").
+  // Yalın "T.C." sonrasında noktalı sayı (ör. evrak sayısı 2026.12.27.103) kimlik sayılmaz.
+  maskedText = maskedText.replace(TCKN_LABEL_RE, (_m, prefix: string) => `${prefix}${mark("TCKN", "[TCKN_MASKED]")}`);
+  maskedText = maskedText.replace(TCKN_DOTTED_RE, (_m, prefix: string) => `${prefix}${mark("TCKN", "[TCKN_MASKED]")}`);
   maskedText = maskedText.replace(/(?<!\d)(?:[1-9][ .-]?)(?:\d[ .-]?){9}\d(?!\d)/g, value => validTckn(value.replace(/\D/g, "")) ? mark("TCKN", "[TCKN_MASKED]") : value);
   maskedText = maskedText.replace(/(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)/g, value => validCard(value) ? mark("KART", "[CARD_MASKED]") : value);
   maskedText = maskedText.replace(/\+\d{1,3}[\s().-]*(?:\d[\s().-]*){7,12}\d(?!\d)/g, () => mark("TELEFON", "[PHONE_MASKED]"));
   maskedText = maskedText.replace(/(?<!\d)(?:0|90)?(?:5\d{2}|[2-4]\d{2}|850)[\s().-]*\d{3}[\s.-]*\d{2}[\s.-]*\d{2}(?!\d)/g, () => mark("TELEFON", "[PHONE_MASKED]"));
+  maskedText = maskedText.replace(/\u0001(.)\u0001/gu, (_m, mark0: string) => references[mark0.charCodeAt(0) - 0xe000] ?? "");
   return { maskedText, detected: [...new Set(detected)] };
 }
 // Rakam içermeyen takma adlar yalnız bilinen kurum önekleriyle kabul edilir; "AYŞE.YILMAZ" gibi ad-soyad biçimleri reddedilir.
@@ -105,6 +122,38 @@ export function maskPersonNames(input: string): string {
 export function redactForDisplay(input: string): string {
   if (!input || typeof input !== "string") return input;
   return maskPersonNames(redactPII(input).maskedText);
+}
+
+// Teknik/operasyonel terimler: başlık alanlarında bu sözcükleri içeren büyük harfli diziler kişi adı sayılmaz.
+const TECHNICAL_STEMS = [
+  "oksijen","azot","vakum","gaz","manifold","basinc","olcum","jenerator","yuk","test","talimat","prosedur","form","asansor","kapi","motor","ariza","klor","su","bina","tur","kontrol","ups","elektrik","pano","aydinlat","klima","iklim","havalandir","isit","sogut","tesisat","musluk","kazan","pompa","hat","ana","yedek","depo","sicaklik","nem","filtre","yangin","alarm","sensor","kamera","kablo","priz","sigorta","mobilya","dolap","pencere","cati","kat","blok","oda","koridor","bekleme","alan","giris","cikis","otopark","mutfak","yemek","camasir","tekstil","nevresim","carsaf","cihaz","monitor","ventilator","infuzyon","kalibrasyon","mr","bt","ultrason","rontgen","yazici","bilgisayar","ag","internet","barkod","etiket","numune","sedye","tekerlekli","sandalye","steril","set","ilac","malzeme","sarf","rapor","plan","liste","kilavuz","tatbikat","uygunsuz","uygun","duzeltici","onleyici","periyodik","haftalik","gunluk","aylik","yillik","torba","kutu","toplama","tasima","teslim","ust","alt","sag","sol","dogu","bati","kuzey","guney",
+];
+const isTechnical = (word: string) => { const w = foldName(word); return TECHNICAL_STEMS.some((stem) => (stem.length >= 4 ? w.startsWith(stem) : w === stem)) || (w.length >= 4 && isNonName(word)); };
+/** Başlık, konum ve doküman adı alanları: kimlik ve iletişim bilgisi, unvanlı/etiketli adlar ve bilinen kişi adları
+ *  maskelenir; teknik terim içeren büyük harfli başlıklar olduğu gibi kalır. */
+export function redactTitle(input: string): string {
+  if (!input || typeof input !== "string") return input;
+  let text = redactPII(input).maskedText.normalize("NFC");
+  text = text.replace(LABEL_RE, (_m, label: string, sep: string) => `${label}${sep}${NAME_MASK}`);
+  text = text.replace(TITLE_RE, (m, title: string, dot: string, space: string) => {
+    const rest = m.slice(title.length + dot.length + space.length);
+    return rest.split(/\s+/).every((w) => isNonName(w) || isTechnical(w)) ? m : `${title}${dot}${space}${NAME_MASK}`;
+  });
+  text = text.replace(HONORIFIC_RE, (m, name: string, space: string, hon: string) => isNonName(name) || isTechnical(name) ? m : `${NAME_MASK}${space}${hon}`);
+  const run = (value: string) => {
+    const words = value.split(/\s+/);
+    if (!words.some(isTechnical)) return maskRun(value);
+    // Teknik başlık içinde yalnız bilinen adla başlayan bölüm maskelenir ("Ali Kaya Jeneratör Testi").
+    const out: string[] = [];
+    for (let i = 0; i < words.length; i++) {
+      if (!COMMON_FIRST_NAMES.has(foldName(words[i])) || isTechnical(words[i])) { out.push(words[i]); continue; }
+      while (i + 1 < words.length && !isTechnical(words[i + 1]) && !isNonName(words[i + 1])) i++;
+      out.push(NAME_MASK);
+    }
+    return out.join(" ");
+  };
+  text = text.replace(RUN_RE, run).replace(CAPS_RUN_RE, run);
+  return text.replace(SINGLE_RE, (word) => COMMON_FIRST_NAMES.has(foldName(word)) ? NAME_MASK : word);
 }
 
 /** Personel e-postasını ekranda kısaltır: "ayse.kaya@kurum.org" → "ayse.k…@kurum". */

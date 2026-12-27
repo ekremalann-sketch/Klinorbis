@@ -1,4 +1,5 @@
-import { and, desc, eq, inArray, ne, notInArray, or } from "drizzle-orm";
+import { institutionOf, institutionsOfStaff, ownRecord, staffIn, unitIn } from "../../../lib/institution";
+import { and, desc, eq, ne, notInArray, or } from "drizzle-orm";
 import { getDb } from "../../../db";
 import { operationalTasks, shiftHandoffs, staffAccounts, ticketEvents, tickets, unitMemberships } from "../../../db/schema";
 import { appendAudit } from "../../../lib/audit";
@@ -27,25 +28,25 @@ const CLOSED_TASKS = ["completed", "cancelled", "failed"];
 // - Kabul edilince giden kişinin o birimdeki açık talep ve görevleri devralana geçer (tek toplu işlem).
 // - Gözetim rolleri (KVKK, güvenlik) devir yapmaz; operasyon yöneticisi izler ve bekleyen devri iptal edebilir.
 
-async function openWork(email: string, unitCode: string) {
+async function openWork(actor: RequestActor, email: string, unitCode: string) {
   const db = getDb();
   const [t, k] = await Promise.all([
     db.select({ reference: tickets.reference }).from(tickets).where(and(eq(tickets.acceptedBy, email), eq(tickets.unitCode, unitCode), ne(tickets.status, CLOSED_TICKET))),
-    db.select({ reference: operationalTasks.reference }).from(operationalTasks).where(and(eq(operationalTasks.unitCode, unitCode), notInArray(operationalTasks.status, CLOSED_TASKS), or(eq(operationalTasks.acceptedBy, email), eq(operationalTasks.assignedUser, email)))),
+    db.select({ reference: operationalTasks.reference }).from(operationalTasks).where(and(ownRecord(operationalTasks.institution, actor), eq(operationalTasks.unitCode, unitCode), notInArray(operationalTasks.status, CLOSED_TASKS), or(eq(operationalTasks.acceptedBy, email), eq(operationalTasks.assignedUser, email)))),
   ]);
   return { tickets: t.map((r) => r.reference), tasks: k.map((r) => r.reference) };
 }
 
 async function visibleHandoffs(actor: RequestActor) {
   const db = getDb();
-  if (actor.canSeeAllUnits) return db.select().from(shiftHandoffs).orderBy(desc(shiftHandoffs.createdAt)).limit(100);
+  if (actor.canSeeAllUnits) return db.select().from(shiftHandoffs).where(ownRecord(shiftHandoffs.institution, actor)).orderBy(desc(shiftHandoffs.createdAt)).limit(100);
   if (!actor.unitCodes.length) return [];
-  return db.select().from(shiftHandoffs).where(inArray(shiftHandoffs.unitCode, actor.unitCodes)).orderBy(desc(shiftHandoffs.createdAt)).limit(100);
+  return db.select().from(shiftHandoffs).where(and(ownRecord(shiftHandoffs.institution, actor), unitIn(shiftHandoffs.unitCode, actor.unitCodes))).orderBy(desc(shiftHandoffs.createdAt)).limit(100);
 }
 
 export async function GET(request: Request) {
   try {
-    const actor = await requireActor(request);
+    const actor = await requireActor(request, "kurum");
     await enforceRateLimit(request, actor, "shifts.read", 180, 60);
     await ensureShiftSchema();
     const db = getDb();
@@ -54,9 +55,9 @@ export async function GET(request: Request) {
     const colleagues = actor.unitCodes.length
       ? (await db.select({ email: unitMemberships.email, unitCode: unitMemberships.unitCode, label: staffAccounts.displayLabel, role: staffAccounts.systemRole })
           .from(unitMemberships).innerJoin(staffAccounts, eq(staffAccounts.email, unitMemberships.email))
-          .where(and(inArray(unitMemberships.unitCode, actor.unitCodes), eq(unitMemberships.active, true), eq(staffAccounts.active, true), ne(unitMemberships.email, actor.email))))
+          .where(and(unitIn(unitMemberships.unitCode, actor.unitCodes), eq(unitMemberships.active, true), eq(staffAccounts.active, true), staffIn(staffAccounts.email, institutionOf(actor)), ne(unitMemberships.email, actor.email))))
       : [];
-    const mine = await Promise.all(actor.unitCodes.map(async (unitCode) => ({ unitCode, ...(await openWork(actor.email, unitCode)) })));
+    const mine = await Promise.all(actor.unitCodes.map(async (unitCode) => ({ unitCode, ...(await openWork(actor, actor.email, unitCode)) })));
     return Response.json({
       me: { email: actor.email, role: actor.role, canHandoff: HANDOFF_ROLES.has(actor.role) },
       handoffs, colleagues: colleagues.filter((c) => HANDOFF_ROLES.has(c.role as never)), openWork: mine,
@@ -70,7 +71,7 @@ export async function POST(request: Request) {
   try {
     assertJsonRequest(request);
     assertBrowserMutation(request);
-    const actor = await requireActor(request);
+    const actor = await requireActor(request, "kurum");
     await enforceRateLimit(request, actor, "shifts.change", 30, 60);
     await ensureShiftSchema();
     const payload = await request.json() as Record<string, unknown>;
@@ -85,13 +86,13 @@ export async function POST(request: Request) {
       if (toEmail === actor.email) throw new SecurityError(400, "Kendinize devir yapamazsınız.", "INVALID_INPUT");
       const [target] = await db.select({ role: staffAccounts.systemRole }).from(unitMemberships)
         .innerJoin(staffAccounts, eq(staffAccounts.email, unitMemberships.email))
-        .where(and(eq(unitMemberships.email, toEmail), eq(unitMemberships.unitCode, unitCode), eq(unitMemberships.active, true), eq(staffAccounts.active, true))).limit(1);
+        .where(and(eq(unitMemberships.email, toEmail), eq(unitMemberships.unitCode, unitCode), eq(unitMemberships.active, true), eq(staffAccounts.active, true), staffIn(staffAccounts.email, institutionOf(actor)))).limit(1);
       if (!target || !HANDOFF_ROLES.has(target.role as never)) throw new SecurityError(400, "Devralan kişi bu birimde etkin görevli olmalı.", "HANDOFF_TARGET_INVALID");
       const rawNote = typeof payload.note === "string" ? payload.note.normalize("NFC").replace(/[\u0000-\u001F\u007F]/g, " ").trim().slice(0, 1000) : "";
       const note = redactPII(rawNote).maskedText; // devir notuna TCKN/telefon/e-posta girmez
-      const work = await openWork(actor.email, unitCode);
+      const work = await openWork(actor, actor.email, unitCode);
       try {
-        const [created] = await db.insert(shiftHandoffs).values({ unitCode, fromEmail: actor.email, toEmail, note, openTickets: work.tickets.length, openTasks: work.tasks.length, createdAt: now }).returning();
+        const [created] = await db.insert(shiftHandoffs).values({ institution: institutionOf(actor), unitCode, fromEmail: actor.email, toEmail, note, openTickets: work.tickets.length, openTasks: work.tasks.length, createdAt: now }).returning();
         await appendAudit(db, { actor: actor.email, action: "shift.handoff.start", resource: `handoff:${created.id}`, detail: `${unitCode}: ${actor.email} → ${toEmail}; açık talep ${work.tickets.length}, görev ${work.tasks.length}` });
         return Response.json({ ok: true, handoff: created }, { status: 201, headers: noStore });
       } catch (error) {
@@ -103,7 +104,7 @@ export async function POST(request: Request) {
     }
 
     const id = typeof payload.id === "number" && Number.isInteger(payload.id) ? payload.id : NaN;
-    const [handoff] = Number.isFinite(id) ? await db.select().from(shiftHandoffs).where(eq(shiftHandoffs.id, id)).limit(1) : [];
+    const [handoff] = Number.isFinite(id) ? await db.select().from(shiftHandoffs).where(and(eq(shiftHandoffs.id, id), ownRecord(shiftHandoffs.institution, actor))).limit(1) : [];
     if (!handoff) return Response.json({ error: "Devir bulunamadı.", code: "NOT_FOUND" }, { status: 404, headers: noStore });
     requireUnitAccess(actor, handoff.unitCode);
     if (handoff.status !== "pending") return Response.json({ error: "Bu devir zaten sonuçlandı.", code: "HANDOFF_CLOSED" }, { status: 409, headers: noStore });
@@ -117,7 +118,9 @@ export async function POST(request: Request) {
 
     if (payload.action === "accept") {
       if (actor.email !== handoff.toEmail) throw new SecurityError(403, "Devri yalnız devralan kişi kabul eder.", "HANDOFF_NOT_RECIPIENT");
-      const work = await openWork(handoff.fromEmail, handoff.unitCode);
+      // Kişinin kurumu devir önerisinden sonra değişmiş olabilir; iş taşınmadan yeniden denetlenir.
+      if (!(await institutionsOfStaff(db, handoff.fromEmail)).includes(institutionOf(actor))) throw new SecurityError(409, "Devri başlatan kişi artık kurumunuzda görevli değil.", "HANDOFF_INSTITUTION");
+      const work = await openWork(actor, handoff.fromEmail, handoff.unitCode);
       if (!await decide("accepted", { movedTickets: work.tickets.length, movedTasks: work.tasks.length })) {
         return Response.json({ error: "Bu devir zaten sonuçlandı.", code: "HANDOFF_CLOSED" }, { status: 409, headers: noStore });
       }
@@ -126,7 +129,7 @@ export async function POST(request: Request) {
         db.update(tickets).set({ acceptedBy: handoff.toEmail, acceptedAt: now, updatedAt: now })
           .where(and(eq(tickets.acceptedBy, handoff.fromEmail), eq(tickets.unitCode, handoff.unitCode), ne(tickets.status, CLOSED_TICKET))),
         db.update(operationalTasks).set({ acceptedBy: handoff.toEmail, assignedUser: handoff.toEmail, updatedAt: now })
-          .where(and(eq(operationalTasks.unitCode, handoff.unitCode), notInArray(operationalTasks.status, CLOSED_TASKS), or(eq(operationalTasks.acceptedBy, handoff.fromEmail), eq(operationalTasks.assignedUser, handoff.fromEmail)))),
+          .where(and(ownRecord(operationalTasks.institution, actor), eq(operationalTasks.unitCode, handoff.unitCode), notInArray(operationalTasks.status, CLOSED_TASKS), or(eq(operationalTasks.acceptedBy, handoff.fromEmail), eq(operationalTasks.assignedUser, handoff.fromEmail)))),
         ...work.tickets.map((reference) => db.insert(ticketEvents).values({ ticketReference: reference, eventType: "shift_handoff", actor: actor.email, fromUnitCode: handoff.unitCode, toUnitCode: handoff.unitCode, detail, createdAt: now })),
       ]);
       await appendAudit(db, { actor: actor.email, action: "shift.handoff.accept", resource: `handoff:${handoff.id}`, detail: `${detail}; taşınan talep ${work.tickets.length}, görev ${work.tasks.length}` });

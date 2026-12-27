@@ -3,13 +3,14 @@
 // geciken, engelli/yardım isteyen, onay bekleyen ve devam eden işler; altta ekip iş yükü ve vardiya durumu.
 // Görevlendirme sunucuda denetlenir: vardiya dışındaki kişiye veya başkasının üstündeki işe sessiz atama yapılmaz.
 import { useEffect, useState } from "react";
-import { TaskCard, type WorkTask } from "./my-work";
+import { ChainCards, TaskCard, type WorkChain, type WorkTask } from "./my-work";
 import { api, ApiError, FormDialog, Receipt, Req, StaleBanner, StateBox, useLive } from "./work-ui";
 
 type Person = { email: string; label: string; open: number; shift: "vardiyada" | "vardiya_disi" | "bilinmiyor" };
 type Data = {
   units: { code: string; name: string }[]; selected: { code: string; name: string } | null; people: Person[];
   groups: { inspection: WorkTask[]; unassigned: WorkTask[]; overdue: WorkTask[]; blocked: WorkTask[]; awaitingApproval: WorkTask[]; inProgress: WorkTask[] } | null;
+  chains?: WorkChain[];
 };
 const SHIFT: Record<Person["shift"], string> = { vardiyada: "Vardiyada", vardiya_disi: "Vardiya dışı", bilinmiyor: "Vardiya kaydı yok" };
 const SECTIONS: [keyof NonNullable<Data["groups"]>, string, string][] = [
@@ -53,6 +54,8 @@ export function MyUnit() {
     finally { setBusy(""); }
   }
   function primary(t: WorkTask) {
+    // Yatak temizliği kontrolü yatak panosunun iş kaydındadır; onay ve "tekrar temizle" tek yerde yapılır.
+    if (t.source === "simops") { window.location.assign(t.link); return; }
     if (t.action === "inspect") { setPass(null); setReason(""); setInspect(t); return; }
     if (t.action === "open") return window.dispatchEvent(new CustomEvent("klinorbis:go", { detail: t.link }));
     if (t.action === "accept") return void act(t, "accept", "İşi kendiniz üstlendiniz. Sonraki adım: Başla.");
@@ -82,7 +85,7 @@ export function MyUnit() {
           <nav className="wk-summary" aria-label="Özet">
             {SECTIONS.map(([k, label]) => <a key={k} href={`#mu-${k}`} className={g[k].length ? "" : "wk-zero"}><b>{g[k].length}</b><span>{label}</span></a>)}
           </nav>
-          {total === 0 && g.overdue.length === 0 && g.blocked.length === 0 && <div className="wk-state wk-empty"><span>Birimde açık iş yok.</span></div>}
+          {total === 0 && !d!.chains?.length && g.overdue.length === 0 && g.blocked.length === 0 && <div className="wk-state wk-empty"><span>Birimde açık iş yok.</span></div>}
           {SECTIONS.map(([k, label, hint]) => g[k].length > 0 && <div key={k} className="wk-group" id={`mu-${k}`}>
             <h3>{label} <span className="wk-count">{g[k].length}</span></h3>
             <p className="wk-note">{hint}</p>
@@ -94,6 +97,7 @@ export function MyUnit() {
               </>}
               extra={!t.owner && !t.inspection ? <button type="button" className="wk-secondary wk-assign" onClick={() => openAssign(t)}>Görevlendir</button> : null} />)}
           </div>)}
+          <ChainCards title="Süreç ve hasta akışı" hint="Birimde bekleyen veya yürüyen kayıtlar." chains={d!.chains ?? []} />
           <div className="wk-group" id="mu-people">
             <h3>Ekip iş yükü</h3>
             {d!.people.length === 0 ? <p className="wk-empty-line">Birimde etkin personel yok.</p> :

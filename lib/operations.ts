@@ -1,5 +1,6 @@
+import { institutionOf, isMain, ownRecord, shiftIn, staffIn, unitIn } from "./institution";
 import { CLOUD_PROFILE } from "./deployment-profile";
-import { demoEnabled } from "./automation-policy";
+import { demoEnabled, demoWritesAllowed } from "./automation-policy";
 import { aiConfigured, latestAiSuggestion } from "./ai-monitor";
 import { and, asc, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import type { getDb } from "../db";
@@ -24,7 +25,8 @@ import {
   workflowJobs,
 } from "../db/schema";
 import { getAutomationAgentStatus } from "./agent-health";
-import { availableCapacity, currentControlTowerHeartbeat, ensureControlTowerBaseline } from "./control-tower";
+import { bedSummary, capacityRows as bedCapacityRows } from "./bed-truth";
+import { REPORT_DEFINITIONS, availableCapacity, currentControlTowerHeartbeat, ensureControlTowerBaseline } from "./control-tower";
 import { HOSPITAL_UNITS, findUnit } from "./hospital-units";
 import { currentPilotHeartbeat, ensurePilotBaseline } from "./pilot-automation";
 import type { RequestActor } from "./security";
@@ -46,7 +48,7 @@ export async function ensureOperationalSeed(db: Db) {
       slaMinutes: unit.slaMinutes,
     }))).onConflictDoNothing();
   }
-  if (!demoEnabled()) return;
+  if (!demoWritesAllowed()) return;
   await ensurePilotBaseline(db);
   await ensureControlTowerBaseline(db);
 
@@ -129,33 +131,34 @@ export async function workspaceSnapshot(db: Db, actor: RequestActor) {
   const pilot = actor.canSeeAllUnits && demoEnabled() ? currentPilotHeartbeat() : null;
   const controlTower = actor.canSeeAllUnits && demoEnabled() ? currentControlTowerHeartbeat() : null;
   const unitCodes = actor.canSeeAllUnits ? HOSPITAL_UNITS.map((unit) => unit.code) : actor.unitCodes;
+  if (!isMain(actor)) return institutionSnapshot(db, actor, unitCodes);
   if (!unitCodes.length) return emptySnapshot(actor);
 
   const staticUnits = HOSPITAL_UNITS.filter((unit) => unitCodes.includes(unit.code)).map((unit) => ({ ...unit, active: true }));
   const [persistedUnitRows, ticketRows, taskRows, callRows, eventRows, approvalRows, jobRows, recentSecurity, staffRows, membershipRows, auditRows, facilityRows, capacityRows, transferRows, shiftRows, reportRows, agentStatus] = await Promise.all([
     safeQuery(db.select().from(hospitalUnits).where(and(eq(hospitalUnits.active, true), inArray(hospitalUnits.code, unitCodes))).orderBy(asc(hospitalUnits.name)), staticUnits),
-    safeQuery(db.select().from(tickets).where(and(inArray(tickets.unitCode, unitCodes), demoEnabled() ? undefined : sql`channel != 'Canlı Pilot' and reference not like 'S2S-%'`)).orderBy(desc(tickets.updatedAt)).limit(200), []),
-    safeQuery(db.select().from(operationalTasks).where(and(inArray(operationalTasks.unitCode, unitCodes), demoEnabled() ? undefined : sql`source_type not like 'pilot_%' and coalesce(ticket_reference, '') not in (select reference from tickets where channel = 'Canlı Pilot' or reference like 'S2S-%') and coalesce(call_reference, '') not in (select reference from call_sessions where training = 1)`)).orderBy(desc(operationalTasks.updatedAt)).limit(200), []),
-    safeQuery(db.select().from(callSessions).where(and(inArray(callSessions.unitCode, unitCodes), demoEnabled() ? undefined : sql`training = 0`)).orderBy(desc(callSessions.lastMessageAt)).limit(50), []),
-    safeQuery(db.select().from(automationEvents).where(and(inArray(automationEvents.unitCode, unitCodes), demoEnabled() ? undefined : sql`ticket_reference not in (select reference from tickets where channel = 'Canlı Pilot' or reference like 'S2S-%')`)).orderBy(desc(automationEvents.createdAt)).limit(80), []),
-    safeQuery(db.select().from(approvals).where(and(inArray(approvals.unitCode, unitCodes), demoEnabled() ? undefined : sql`requested_by != 'pilot-orchestrator' and coalesce(ticket_reference, '') not in (select reference from tickets where channel = 'Canlı Pilot' or reference like 'S2S-%') and coalesce(call_reference, '') not in (select reference from call_sessions where training = 1)`)).orderBy(desc(approvals.createdAt)).limit(50), []),
+    safeQuery(db.select().from(tickets).where(and(unitIn(tickets.unitCode, unitCodes), demoEnabled() ? undefined : sql`channel != 'Canlı Pilot' and reference not like 'S2S-%'`)).orderBy(desc(tickets.updatedAt)).limit(200), []),
+    safeQuery(db.select().from(operationalTasks).where(and(ownRecord(operationalTasks.institution, actor), unitIn(operationalTasks.unitCode, unitCodes), demoEnabled() ? undefined : sql`source_type not like 'pilot_%' and coalesce(ticket_reference, '') not in (select reference from tickets where channel = 'Canlı Pilot' or reference like 'S2S-%') and coalesce(call_reference, '') not in (select reference from call_sessions where training = 1)`)).orderBy(desc(operationalTasks.updatedAt)).limit(200), []),
+    safeQuery(db.select().from(callSessions).where(and(unitIn(callSessions.unitCode, unitCodes), demoEnabled() ? undefined : sql`training = 0`)).orderBy(desc(callSessions.lastMessageAt)).limit(50), []),
+    safeQuery(db.select().from(automationEvents).where(and(unitIn(automationEvents.unitCode, unitCodes), demoEnabled() ? undefined : sql`ticket_reference not in (select reference from tickets where channel = 'Canlı Pilot' or reference like 'S2S-%')`)).orderBy(desc(automationEvents.createdAt)).limit(80), []),
+    safeQuery(db.select().from(approvals).where(and(unitIn(approvals.unitCode, unitCodes), demoEnabled() ? undefined : sql`requested_by != 'pilot-orchestrator' and coalesce(ticket_reference, '') not in (select reference from tickets where channel = 'Canlı Pilot' or reference like 'S2S-%') and coalesce(call_reference, '') not in (select reference from call_sessions where training = 1)`)).orderBy(desc(approvals.createdAt)).limit(50), []),
     safeQuery(db.select().from(workflowJobs).where(demoEnabled() ? undefined : sql`coalesce(ticket_reference, '') not in (select reference from tickets where channel = 'Canlı Pilot' or reference like 'S2S-%')`).orderBy(desc(workflowJobs.createdAt)).limit(100), []),
     actor.role === "security_officer" || actor.role === "operations_manager"
-      ? safeQuery(db.select().from(securityEvents).orderBy(desc(securityEvents.createdAt)).limit(25), [])
+      ? safeQuery(db.select().from(securityEvents).where(sql`(actor IS NULL OR ${staffIn(sql`actor`, institutionOf(actor))})`).orderBy(desc(securityEvents.createdAt)).limit(25), [])
       : Promise.resolve([]),
     actor.role === "operations_manager"
-      ? safeQuery(db.select().from(staffAccounts).where(eq(staffAccounts.active, true)).orderBy(asc(staffAccounts.displayLabel)), [])
+      ? safeQuery(db.select().from(staffAccounts).where(and(eq(staffAccounts.active, true), staffIn(staffAccounts.email, institutionOf(actor)))).orderBy(asc(staffAccounts.displayLabel)), [])
       : safeQuery(db.select().from(staffAccounts).where(eq(staffAccounts.email, actor.email)).limit(1), []),
     actor.role === "operations_manager"
-      ? safeQuery(db.select().from(unitMemberships).where(eq(unitMemberships.active, true)), [])
+      ? safeQuery(db.select().from(unitMemberships).where(and(eq(unitMemberships.active, true), staffIn(unitMemberships.email, institutionOf(actor)))), [])
       : safeQuery(db.select().from(unitMemberships).where(and(eq(unitMemberships.email, actor.email), eq(unitMemberships.active, true))), []),
     actor.role === "operations_manager" || actor.role === "privacy_officer" || actor.role === "security_officer"
-      ? safeQuery(db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(100), [])
+      ? safeQuery(db.select().from(auditLogs).where(staffIn(auditLogs.actor, institutionOf(actor))).orderBy(desc(auditLogs.createdAt)).limit(100), [])
       : Promise.resolve([]),
     safeQuery(db.select().from(facilities).where(and(eq(facilities.status, "operational"), demoEnabled() ? undefined : sql`name not like '%Pilot%'`)).orderBy(asc(facilities.name)), []),
-    safeQuery(db.select().from(capacitySnapshots).where(and(inArray(capacitySnapshots.unitCode, unitCodes), demoEnabled() ? undefined : sql`facility_code not in (select code from facilities where name like '%Pilot%')`)).orderBy(asc(capacitySnapshots.facilityCode), asc(capacitySnapshots.unitCode)), []),
-    safeQuery(db.select().from(transferRequests).where(and(inArray(transferRequests.requestedUnitCode, unitCodes), demoEnabled() ? undefined : sql`training = 0`)).orderBy(desc(transferRequests.updatedAt)).limit(120), []),
-    safeQuery(db.select().from(staffShifts).where(and(inArray(staffShifts.unitCode, unitCodes), demoEnabled() ? undefined : sql`facility_code not in (select code from facilities where name like '%Pilot%')`)).orderBy(asc(staffShifts.facilityCode), asc(staffShifts.unitCode)), []),
+    safeQuery(db.select().from(capacitySnapshots).where(and(unitIn(capacitySnapshots.unitCode, unitCodes), demoEnabled() ? undefined : sql`facility_code not in (select code from facilities where name like '%Pilot%')`)).orderBy(asc(capacitySnapshots.facilityCode), asc(capacitySnapshots.unitCode)), []),
+    safeQuery(db.select().from(transferRequests).where(and(unitIn(transferRequests.requestedUnitCode, unitCodes), demoEnabled() ? undefined : sql`training = 0`)).orderBy(desc(transferRequests.updatedAt)).limit(120), []),
+    safeQuery(db.select().from(staffShifts).where(and(shiftIn(staffShifts.facilityCode, institutionOf(actor)), unitIn(staffShifts.unitCode, unitCodes), demoEnabled() ? undefined : sql`facility_code not in (select code from facilities where name like '%Pilot%')`)).orderBy(asc(staffShifts.facilityCode), asc(staffShifts.unitCode)), []),
     safeQuery(db.select().from(reportAssignments).orderBy(asc(reportAssignments.title)), []),
     safeQuery<Awaited<ReturnType<typeof getAutomationAgentStatus>>>(getAutomationAgentStatus(db), {
       state: "waiting" as const,
@@ -187,26 +190,47 @@ export async function workspaceSnapshot(db: Db, actor: RequestActor) {
   taskRows.filter((task) => !["completed", "cancelled", "scheduled"].includes(task.status)).forEach((task) => queueByUnit.set(task.unitCode, (queueByUnit.get(task.unitCode) || 0) + 1));
   const persistedUnits = new Map(persistedUnitRows.map((unit) => [unit.code, unit]));
   const unitRows = staticUnits.map((unit) => ({ ...unit, ...(persistedUnits.get(unit.code) || {}) }));
-  const visibleFacilityCodes = new Set(capacityRows.map((row) => row.facilityCode));
+  const bedTruth = await safeQuery(bedSummary(db, institutionOf(actor), actor.canSeeAllUnits ? null : unitCodes), {
+    total: { toplam: 0, ayrilmis: 0, dolu: 0, kirli: 0, temizleniyor: 0, kontrol: 0, hazir: 0, engelli: 0 },
+    units: [],
+    installed: false,
+  });
+  const effectiveCapacityRows = bedTruth.installed ? bedCapacityRows(bedTruth, institutionOf(actor)) : capacityRows.map((row) => ({ ...row, available: availableCapacity(row) }));
+  const visibleFacilityCodes = new Set(effectiveCapacityRows.map((row) => row.facilityCode));
   const visibleFacilities = facilityRows.filter((facility) => actor.canSeeAllUnits || visibleFacilityCodes.has(facility.code));
-  const capacitySummary = {
-    total: capacityRows.reduce((sum, row) => sum + row.total, 0),
-    occupied: capacityRows.reduce((sum, row) => sum + row.occupied, 0),
-    reserved: capacityRows.reduce((sum, row) => sum + row.reserved, 0),
-    available: capacityRows.reduce((sum, row) => sum + availableCapacity(row), 0),
-    blocked: capacityRows.reduce((sum, row) => sum + row.blocked + row.cleaning, 0),
-    dischargeForecast: capacityRows.reduce((sum, row) => sum + row.dischargeForecast, 0),
-    incoming: capacityRows.reduce((sum, row) => sum + row.incoming, 0),
-    outgoing: capacityRows.reduce((sum, row) => sum + row.outgoing, 0),
-    transfersOpen: transferRows.filter((row) => !["completed", "rejected"].includes(row.status)).length,
-    autoAccepted: transferRows.filter((row) => ["accepted", "scheduled", "transport_assigned", "in_transit", "completed"].includes(row.status)).length,
-    autoRejected: transferRows.filter((row) => row.status === "rejected").length,
-    checking: transferRows.filter((row) => ["received", "checking"].includes(row.status)).length,
-  };
+  const capacitySummary = bedTruth.installed
+    ? {
+        total: bedTruth.total.toplam,
+        occupied: bedTruth.total.dolu,
+        reserved: bedTruth.total.ayrilmis,
+        available: bedTruth.total.hazir,
+        blocked: bedTruth.total.engelli + bedTruth.total.kirli + bedTruth.total.temizleniyor + bedTruth.total.kontrol,
+        dischargeForecast: 0,
+        incoming: 0,
+        outgoing: 0,
+        transfersOpen: transferRows.filter((row) => !["completed", "rejected"].includes(row.status)).length,
+        autoAccepted: transferRows.filter((row) => ["accepted", "scheduled", "transport_assigned", "in_transit", "completed"].includes(row.status)).length,
+        autoRejected: transferRows.filter((row) => row.status === "rejected").length,
+        checking: transferRows.filter((row) => ["received", "checking"].includes(row.status)).length,
+      }
+    : {
+        total: capacityRows.reduce((sum, row) => sum + row.total, 0),
+        occupied: capacityRows.reduce((sum, row) => sum + row.occupied, 0),
+        reserved: capacityRows.reduce((sum, row) => sum + row.reserved, 0),
+        available: capacityRows.reduce((sum, row) => sum + availableCapacity(row), 0),
+        blocked: capacityRows.reduce((sum, row) => sum + row.blocked + row.cleaning, 0),
+        dischargeForecast: capacityRows.reduce((sum, row) => sum + row.dischargeForecast, 0),
+        incoming: capacityRows.reduce((sum, row) => sum + row.incoming, 0),
+        outgoing: capacityRows.reduce((sum, row) => sum + row.outgoing, 0),
+        transfersOpen: transferRows.filter((row) => !["completed", "rejected"].includes(row.status)).length,
+        autoAccepted: transferRows.filter((row) => ["accepted", "scheduled", "transport_assigned", "in_transit", "completed"].includes(row.status)).length,
+        autoRejected: transferRows.filter((row) => row.status === "rejected").length,
+        checking: transferRows.filter((row) => ["received", "checking"].includes(row.status)).length,
+      };
   const reportResult = {
     generatedAt: new Date().toISOString(),
     facilities: visibleFacilities.length,
-    resources: capacityRows.length,
+    resources: effectiveCapacityRows.length,
     available: capacitySummary.available,
     dischargeForecast: capacitySummary.dischargeForecast,
     transfersOpen: capacitySummary.transfersOpen,
@@ -247,11 +271,11 @@ export async function workspaceSnapshot(db: Db, actor: RequestActor) {
       connectors: automationConnectorStatus(),
     },
     facilities: visibleFacilities,
-    capacity: capacityRows.map((row) => ({ ...row, available: availableCapacity(row) })),
+    capacity: effectiveCapacityRows,
     capacitySummary,
     transfers: transferRows.map((row) => ({ ...row, alternatives: safeJsonArray(row.alternatives) })),
     shifts: shiftRows,
-    reports: reportRows
+    reports: (reportRows.length ? reportRows : REPORT_DEFINITIONS.map((r, i) => ({ ...r, id: i + 1, schedule: "Ekran yenilemesinde anlık", delivery: "dashboard+csv", status: "active", resultJson: "{}", training: false, lastRunAt: null, nextRunAt: null, createdAt: new Date(), updatedAt: new Date() })))
       .filter((row) => actor.canSeeAllUnits || row.scopeType === "network" || Boolean(row.unitCode && unitCodes.includes(row.unitCode)))
       .map((row) => ({
         ...row,
@@ -304,6 +328,18 @@ function safeJsonObject(value: string) {
     const parsed = JSON.parse(value) as unknown;
     return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
   } catch { return {}; }
+}
+
+/** Kurum ayrımı tamamlanan modüllerin verisi: birimler, işler ve yatak kapasitesi. Diğer modüller bu kurumda kapalıdır. */
+async function institutionSnapshot(db: Db, actor: RequestActor, unitCodes: string[]) {
+  const [tasks, beds] = await Promise.all([
+    unitCodes.length ? db.select().from(operationalTasks).where(and(ownRecord(operationalTasks.institution, actor), unitIn(operationalTasks.unitCode, unitCodes))).orderBy(desc(operationalTasks.updatedAt)).limit(200) : [],
+    bedSummary(db, institutionOf(actor), actor.canSeeAllUnits ? null : unitCodes),
+  ]);
+  const empty = emptySnapshot(actor), t = beds.total;
+  return { ...empty, identity: { ...empty.identity, unitCodes: actor.unitCodes, unitRoles: actor.unitRoles ?? [], canSeeAllUnits: actor.canSeeAllUnits }, tasks,
+    units: HOSPITAL_UNITS.filter((u) => unitCodes.includes(u.code)).map((u) => ({ ...u, active: true, queue: tasks.filter((x) => x.unitCode === u.code && !["completed", "cancelled", "scheduled"].includes(x.status)).length })),
+    capacity: bedCapacityRows(beds, institutionOf(actor)), capacitySummary: { ...empty.capacitySummary, total: t.toplam, occupied: t.dolu, reserved: t.ayrilmis, available: t.hazir, blocked: t.engelli + t.kirli + t.temizleniyor + t.kontrol } };
 }
 
 function emptySnapshot(actor: RequestActor) {
