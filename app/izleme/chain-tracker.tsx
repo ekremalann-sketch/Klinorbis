@@ -458,6 +458,14 @@ export default function ChainTracker() {
                 </div>
               </div>
 
+                {snap && snap.total > snap.pageSize && (
+                  <div className="iz-action-row" role="group" aria-label="Sayfalar">
+                    <button type="button" className="iz-btn secondary" disabled={page <= 1} onClick={() => setPage(page - 1)}>Önceki</button>
+                    <span className="iz-sub">{page} / {Math.ceil(snap.total / snap.pageSize)} · {snap.total} kayıt</span>
+                    <button type="button" className="iz-btn secondary" disabled={page * snap.pageSize >= snap.total} onClick={() => setPage(page + 1)}>Sonraki</button>
+                  </div>
+                )}
+
               <div className="iz-split">
                 <div className="iz-list" role="listbox" aria-label="Süreç zincirleri">
                   {!snap?.chains.length && (
@@ -482,14 +490,6 @@ export default function ChainTracker() {
                     </button>
                   ))}
                 </div>
-
-                {snap && snap.total > snap.pageSize && (
-                  <div className="iz-action-row" role="group" aria-label="Sayfalar">
-                    <button type="button" className="iz-btn secondary" disabled={page <= 1} onClick={() => setPage(page - 1)}>Önceki</button>
-                    <span className="iz-sub">{page} / {Math.ceil(snap.total / snap.pageSize)} · {snap.total} kayıt</span>
-                    <button type="button" className="iz-btn secondary" disabled={page * snap.pageSize >= snap.total} onClick={() => setPage(page + 1)}>Sonraki</button>
-                  </div>
-                )}
 
                 <div>
                   {!selectedChain ? (

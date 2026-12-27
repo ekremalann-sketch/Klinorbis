@@ -193,6 +193,9 @@ export default function SksPanel() {
   }
 
   const units = data?.units ?? [];
+  // Kayıt yalnız kişinin kendi birimi adına açılır; başka birim seçeneği sunulup 403 aldırılmaz.
+  const ownUnits = data?.actor.canSeeAllUnits ? units : units.filter((u) => data?.actor.unitCodes.includes(u.code));
+  const ownUnit = (code: string) => (ownUnits.some((u) => u.code === code) ? code : ownUnits[0]?.code ?? "");
 
   return (
     <CorporateShell
@@ -238,7 +241,7 @@ export default function SksPanel() {
                       action: "create-check",
                       category: cCat,
                       title: cTitle,
-                      unitCode: cUnit,
+                      unitCode: ownUnit(cUnit),
                       period: cPeriod,
                       targetValue: cTarget,
                       measuredValue: cMeasured,
@@ -273,8 +276,8 @@ export default function SksPanel() {
                 </label>
                 <label className="sks-field">
                   Birim
-                  <select value={cUnit} onChange={(e) => setCUnit(e.target.value)}>
-                    {units.map((u) => <option key={u.code} value={u.code}>{u.name} ({u.code})</option>)}
+                  <select value={ownUnit(cUnit)} onChange={(e) => setCUnit(e.target.value)}>
+                    {ownUnits.map((u) => <option key={u.code} value={u.code}>{u.name} ({u.code})</option>)}
                   </select>
                 </label>
                 <label className="sks-field">
@@ -376,7 +379,7 @@ export default function SksPanel() {
                 onSubmit={(e: FormEvent) => {
                   e.preventDefault();
                   void mutate(
-                    { action: "create-waste", unitCode: wUnit, bagTag: wBag, weightKg: Number(wWeight), storageTempC: wTemp, storagePlace: wPlace, capacityOk: wCapacity },
+                    { action: "create-waste", unitCode: ownUnit(wUnit), bagTag: wBag, weightKg: Number(wWeight), storageTempC: wTemp, storagePlace: wPlace, capacityOk: wCapacity },
                     "Tıbbi atık kaydı oluşturuldu.",
                     () => {
                       setWBag("");
@@ -387,8 +390,8 @@ export default function SksPanel() {
               >
                 <label className="sks-field">
                   Birim
-                  <select value={wUnit} onChange={(e) => setWUnit(e.target.value)}>
-                    {units.map((u) => <option key={u.code} value={u.code}>{u.name} ({u.code})</option>)}
+                  <select value={ownUnit(wUnit)} onChange={(e) => setWUnit(e.target.value)}>
+                    {ownUnits.map((u) => <option key={u.code} value={u.code}>{u.name} ({u.code})</option>)}
                   </select>
                 </label>
                 <label className="sks-field">
@@ -479,7 +482,7 @@ export default function SksPanel() {
                 onSubmit={(e: FormEvent) => {
                   e.preventDefault();
                   void mutate(
-                    { action: "create-document", docCode: dCode, title: dTitle, unitCode: dUnit, version: dVersion, submitForApproval: dSubmitNow },
+                    { action: "create-document", docCode: dCode, title: dTitle, unitCode: ownUnit(dUnit), version: dVersion, submitForApproval: dSubmitNow },
                     "Kalite dokümanı kaydedildi.",
                     () => {
                       setDCode("");
@@ -498,8 +501,8 @@ export default function SksPanel() {
                 </label>
                 <label className="sks-field">
                   Birim
-                  <select value={dUnit} onChange={(e) => setDUnit(e.target.value)}>
-                    {units.map((u) => <option key={u.code} value={u.code}>{u.name} ({u.code})</option>)}
+                  <select value={ownUnit(dUnit)} onChange={(e) => setDUnit(e.target.value)}>
+                    {ownUnits.map((u) => <option key={u.code} value={u.code}>{u.name} ({u.code})</option>)}
                   </select>
                 </label>
                 <label className="sks-field">
@@ -596,7 +599,7 @@ export default function SksPanel() {
                 onSubmit={(e: FormEvent) => {
                   e.preventDefault();
                   void mutate(
-                    { action: "create-incident", kind: iKind, unitCode: iUnit, ownerUnit: iOwner, summary: iSummary },
+                    { action: "create-incident", kind: iKind, unitCode: ownUnit(iUnit), ownerUnit: iOwner, summary: iSummary },
                     "Kalite / malzeme bildirimi kaydedildi.",
                     () => setISummary(""),
                   );
@@ -610,8 +613,8 @@ export default function SksPanel() {
                 </label>
                 <label className="sks-field">
                   Bildiren Birim
-                  <select value={iUnit} onChange={(e) => setIUnit(e.target.value)}>
-                    {units.map((u) => <option key={u.code} value={u.code}>{u.name} ({u.code})</option>)}
+                  <select value={ownUnit(iUnit)} onChange={(e) => setIUnit(e.target.value)}>
+                    {ownUnits.map((u) => <option key={u.code} value={u.code}>{u.name} ({u.code})</option>)}
                   </select>
                 </label>
                 <label className="sks-field">

@@ -776,3 +776,10 @@
   text-decoration: underline;
 }
 
+
+/* Adım çizelgesi okunur genişlikte kalsın: liste ve ayrıntı yalnız geniş ekranda yan yana. */
+.iz-split > *, .iz-action-row > *, .iz-filters > * { min-width: 0; max-width: 100%; }
+@media (max-width: 1700px) {
+  .iz-split { grid-template-columns: minmax(0, 1fr); }
+}
+.iz-actions-panel, .iz-action-box { min-width: 0; grid-template-columns: minmax(0, 1fr); }
