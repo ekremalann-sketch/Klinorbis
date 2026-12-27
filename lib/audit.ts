@@ -62,6 +62,21 @@ export function requireRow(db:AuditDb,condition:SQL):BatchStatement[]{
 function errorText(error:unknown){let out="";for(let i=0;i<6&&error;i++){out+=` ${String(error instanceof Error?error.message:error)}`;error=typeof error==="object"&&error!==null&&"cause" in error?(error as {cause?:unknown}).cause:null;}return out;}
 /** Yalnız ön koşul ve benzersizlik ihlalleri "başka işlem araya girdi" sayılır; denetim hatası bu gruba girmez. */
 export function isStateConflict(error:unknown){return /(CHECK|UNIQUE) constraint failed/i.test(errorText(error));}
+/** Drizzle ifadesini ham D1 ifadesine çevirir (aynı batch'te ham SQL ile birlikte yazılabilsin). */
+function toRaw(binding:D1Database,statement:BatchStatement|D1PreparedStatement):D1PreparedStatement{
+ const query=(statement as {toSQL?:()=>{sql:string;params:unknown[]}}).toSQL?.();
+ return query?binding.prepare(query.sql).bind(...query.params):statement as D1PreparedStatement;
+}
+/** commitWithAudit'in ham D1 ifadelerini de kabul eden biçimi: iş kaydı, yatak olayı, bildirim ve denetim tek işlemde yazılır. */
+export async function commitAllWithAudit(db:AuditDb,statements:(BatchStatement|D1PreparedStatement)[],entries:AuditEntry[]){
+ const binding=(globalThis as typeof globalThis & {__KLINORBIS_DB?:D1Database}).__KLINORBIS_DB!;
+ const raw=statements.map((s)=>toRaw(binding,s));
+ for(let attempt=0;;attempt++){
+  const audits=(await auditStatements(db,entries)).map((s)=>toRaw(binding,s));
+  try{return await binding.batch([...raw,...audits]);}
+  catch(error){if(!auditHeadConflict(error)||attempt>=AUDIT_ATTEMPTS)throw error;await pause(attempt);}
+ }
+}
 const AUDIT_ATTEMPTS=40;
 const pause=(attempt:number)=>new Promise<void>((resolve)=>setTimeout(resolve,Math.floor(Math.random()*Math.min(60,4+attempt*4))));
 

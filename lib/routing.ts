@@ -156,7 +156,7 @@ export async function createRequest(db: Db, actor: RequestActor, input: Record<s
 }
 
 /** Talebe bağlı görev tamamlandı (görevi üstlenen kişi). */
-export async function completeRequestTask(db: Db, actor: RequestActor, taskRef: string, now = new Date()) {
+export async function completeRequestTask(db: Db, actor: RequestActor, taskRef: string, now = new Date(), evidence = "") {
   const [t] = await db.select().from(operationalTasks).where(eq(operationalTasks.reference, taskRef)).limit(1);
   if (!t) throw new SecurityError(404, "İş bulunamadı.", "TASK_NOT_FOUND");
   if (!canAccessUnit(actor, t.unitCode)) throw new SecurityError(403, "Bu iş biriminizin dışında.", "UNIT_ACCESS_DENIED");
@@ -169,7 +169,7 @@ export async function completeRequestTask(db: Db, actor: RequestActor, taskRef: 
     db.update(serviceRequests).set({ status: sql<string>`case when status='open' and exists(select 1 from operational_tasks where reference=${taskRef} and assigned_user=${actor.email} and unit_code=${t.unitCode} and status in ('accepted','in_progress')) then 'done' else null end`, doneAt: now }).where(eq(serviceRequests.reference, r.reference)),
     db.update(operationalTasks).set({ status: "completed", updatedAt: now }).where(and(eq(operationalTasks.reference, taskRef), eq(operationalTasks.assignedUser, actor.email), inArray(operationalTasks.status, ["accepted", "in_progress"]))),
     ...(r ? notificationStatements(db, [r.requesterEmail], { kind: "task", title: `Talebiniz tamamlandı: ${label}`, detail: `${findUnit(r.unitCode).name} · ${actor.label}. Sorun sürüyorsa İşlerim'den yeniden açın.`, path: "/islerim", key: `request-done:${r.reference}` }, now) : []),
-    ...(await auditStatements(db, [{ actor: actor.email, action: "request.done", resource: r?.reference ?? taskRef, detail: label }])),
+    ...(await auditStatements(db, [{ actor: actor.email, action: "request.done", resource: r?.reference ?? taskRef, detail: evidence ? `${label}; ${evidence}` : label }])),
   ] as [Stmt, ...Stmt[]]); } catch (error) {
     const [fresh] = await db.select().from(operationalTasks).where(eq(operationalTasks.reference, taskRef)).limit(1);
     if (!fresh || fresh.unitCode !== t.unitCode || fresh.assignedUser !== actor.email || !["accepted", "in_progress"].includes(fresh.status)) throw new SecurityError(409, "İş değişti; listeyi yenileyin.", "TASK_STATE");

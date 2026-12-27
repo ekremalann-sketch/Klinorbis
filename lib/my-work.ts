@@ -2,13 +2,14 @@
 // Sahiplik sunucuda korunur: başkasının kabul ettiği iş devralınamaz, başlatılamaz, tamamlanamaz. Devir, hedef kişi
 // kabul edene kadar eski sahipliği değiştirmez. Akış adımlarında tamamlama mevcut kurallarla (completeStep: birim,
 // görevler ayrılığı, klinik onay) yapılır; bu katman kuralları gevşetmez, yalnız sahiplik ekler.
-import { and, desc, eq, inArray, isNull, notInArray, or } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, notInArray, or, sql } from "drizzle-orm";
 import type { getDb } from "../db";
-import { faultReports, operationalTasks, playbookRuns, playbookSteps, staffAccounts, staffShifts, taskHandoffs, unitMemberships } from "../db/schema";
+import { faultReports, operationalTasks, playbookRuns, playbookSteps, serviceRequests, staffAccounts, staffShifts, taskHandoffs, unitMemberships } from "../db/schema";
 import { auditStatements } from "./audit";
 import { visibleTask } from "./training-filter";
 import { findUnit } from "./hospital-units";
 import { notificationStatements, unitRecipients } from "./notifications";
+import { chainPathOf } from "./chain-path";
 import { completeStep } from "./playbook-store";
 import { completeRequestTask, myRequests, requestCatalog } from "./routing";
 import { decideInspection, inspectionPermission, inspectionsFor, isCleaningStep, submitForInspection } from "./cleaning-inspection";
@@ -20,6 +21,8 @@ type Db = ReturnType<typeof getDb>;
 type Stmt = Parameters<Db["batch"]>[0][number];
 const OPEN = ["queued", "accepted", "in_progress"];
 const MANAGER_ROLES = ["operations_manager", "unit_manager"];
+/** Hasta/numune taşıma talebi tek kuralla kapanır: hedef, iki kimlik unsuru ve teslim alan (Taşıma ekranı). */
+export const DELIVERY_TYPES = ["hasta-tasima", "numune-tasima"];
 export type NextAction = "accept" | "start" | "complete" | "approve" | "inspect" | "open" | "wait" | "none";
 export const ACTION_LABELS: Record<NextAction, string> = { accept: "Kabul et", start: "Başla", complete: "Tamamla", approve: "Onayla ve ilerlet", inspect: "Kontrol et", open: "Kaydı aç", wait: "Bekleniyor", none: "" };
 
@@ -48,6 +51,8 @@ async function decorate(db: Db, actor: RequestActor, rows: TaskRow[], now: Date)
   const steps = refs.length ? await db.select().from(playbookSteps).where(inArray(playbookSteps.taskReference, refs)) : [];
   const runRefs = [...new Set(steps.map((s) => s.runReference))];
   const runs = runRefs.length ? await db.select().from(playbookRuns).where(inArray(playbookRuns.reference, runRefs)) : [];
+  const reqRefs = rows.filter((t) => t.sourceType === "service_request").map((t) => t.reference);
+  const requests = reqRefs.length ? await db.select({ task: serviceRequests.taskReference, typeCode: serviceRequests.typeCode, note: serviceRequests.note }).from(serviceRequests).where(sql`${serviceRequests.taskReference} IN (SELECT value FROM json_each(${JSON.stringify(reqRefs)}))`) : [];
   const owners = [...new Set(rows.map((t) => t.assignedUser).filter((x): x is string => !!x))];
   const inspections = await inspectionsFor(db, rows.filter((t) => t.sourceType === "inspection").map((t) => t.reference));
   const labels = owners.length ? new Map((await db.select({ email: staffAccounts.email, label: staffAccounts.displayLabel }).from(staffAccounts).where(inArray(staffAccounts.email, owners))).map((r) => [r.email, r.label])) : new Map<string, string>();
@@ -71,6 +76,9 @@ async function decorate(db: Db, actor: RequestActor, rows: TaskRow[], now: Date)
     else if (t.status === "accepted") action = "start";
     else if (t.status === "in_progress") action = def ? (def.approval ? "approve" : "complete") : t.sourceType === "service_request" ? "complete" : "open";
     if (!def && (action === "complete")) action = t.sourceType === "service_request" ? "complete" : "open";
+    const request = t.sourceType === "service_request" ? requests.find((r) => r.task === t.reference) : undefined;
+    const delivery = !!request && t.unitCode === "ULS" && DELIVERY_TYPES.includes(request.typeCode);
+    if (delivery && action === "complete") action = "open";
     const due = t.dueAt ? new Date(t.dueAt) : null;
     return {
       reference: t.reference, title: t.title ?? (def ? def.task : fallbackTitle(t)), location: t.location ?? null,
@@ -81,7 +89,7 @@ async function decorate(db: Db, actor: RequestActor, rows: TaskRow[], now: Date)
       action, actionLabel: ACTION_LABELS[action], why,
       flow: run && def ? { reference: run.reference, title: run.title, version: run.version, step: step!.stepIndex + 1, steps: run.stepCount, approval: def.approval } : null,
       nextStep: nextDef ? `${findUnit(nextDef.unitCode).name}: ${nextDef.task}` : def ? "Akış bu adımla tamamlanır." : t.sourceType === "service_request" ? "Tamamlayınca talep eden kişiye bildirilir." : null,
-      link: sourcePath(t),
+      link: delivery ? "/tasima" : sourcePath(t), note: request?.note ?? null,
       inspection: ins ? { cleanedBy: labels.get(ins.cleanedBy) ?? (ins.cleanedBy === actor.email ? "Siz" : "Birim görevlisi"), flow: ins.runReference } : null,
     };
   });
@@ -104,7 +112,7 @@ export async function myWork(db: Db, actor: RequestActor, now = new Date()) {
   const faults = await db.select().from(faultReports).where(and(eq(faultReports.reporterEmail, actor.email), inArray(faultReports.status, ["open", "awaiting_confirmation"]))).orderBy(desc(faultReports.createdAt)).limit(20);
   const chains = await (await import("./chain-tracker")).listChains(db, actor, { status: "open" }, { limit: 50, offset: 0 }).catch(() => []);
   return {
-    mine, available, teamCount: team.length, chains,
+    mine, available, teamCount: team.length, chains: chains.map((c) => ({ ...c, openPath: chainPathOf(c), allowedActions: c.stepKind ? (c.isMine || (c.status === "acik" && units.includes(c.currentUnitCode)) ? ["step"] : []) : c.allowedActions })),
     handoffs: handoffs.map((h) => ({ id: h.id, task: handoffTasks.find((t) => t.reference === h.taskReference) ?? null, note: h.note })),
     faults: faults.map((f) => ({ reference: f.reference, category: f.category, status: f.status, createdAt: f.createdAt })),
     canReportFault: ["operations_manager", "unit_manager", "clinician", "call_agent"].includes(actor.role),
@@ -161,7 +169,10 @@ export async function completeTask(db: Db, actor: RequestActor, reference: strin
   if (!canAccessUnit(actor, t.unitCode)) throw new SecurityError(403, "Bu iş biriminizin dışında.", "UNIT_ACCESS_DENIED");
   if (t.assignedUser !== actor.email) throw new SecurityError(403, t.assignedUser ? "Yalnız işi üstlenen kişi tamamlayabilir." : "Önce işi kabul edin.", "NOT_OWNER");
   if (!["accepted", "in_progress"].includes(t.status)) throw new SecurityError(409, "İş tamamlanabilir durumda değil.", "TASK_STATE");
-  if (t.sourceType === "service_request") return completeRequestTask(db, actor, reference);
+  if (t.sourceType === "service_request") {
+    if (await needsDelivery(db, t)) throw new SecurityError(409, "Taşıma işi, teslim onayıyla Taşıma ekranında tamamlanır.", "DELIVERY_REQUIRED");
+    return completeRequestTask(db, actor, reference);
+  }
   if (t.sourceType !== "playbook") throw new SecurityError(400, "Bu iş kendi kayıt ekranında tamamlanır.", "OPEN_RECORD");
   const [step] = await db.select().from(playbookSteps).where(eq(playbookSteps.taskReference, reference)).limit(1);
   const [run] = step ? await db.select().from(playbookRuns).where(eq(playbookRuns.reference, step.runReference)).limit(1) : [];
@@ -174,6 +185,12 @@ export async function completeTask(db: Db, actor: RequestActor, reference: strin
 
 export async function inspectTask(db: Db, actor: RequestActor, reference: string, pass: boolean, reason: unknown) {
   return decideInspection(db, actor, reference, pass, reason, (runRef, version, note) => completeStep(db, actor, runRef, version, note));
+}
+
+async function needsDelivery(db: Db, t: TaskRow) {
+  if (t.unitCode !== "ULS") return false;
+  const [r] = await db.select({ typeCode: serviceRequests.typeCode }).from(serviceRequests).where(eq(serviceRequests.taskReference, t.reference)).limit(1);
+  return !!r && DELIVERY_TYPES.includes(r.typeCode);
 }
 
 async function managersOf(db: Db, unitCode: string) {

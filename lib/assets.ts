@@ -74,6 +74,14 @@ const days = (v: unknown) => {
   return n;
 };
 
+/** Kayıt anında girilen son bakım/kalibrasyon tarihi (isteğe bağlı): vade bu tarihten hesaplanır, cihaz kaydedilir kaydedilmez gecikmiş görünmez. */
+const pastDate = (v: unknown, now: number) => {
+  if (v === undefined || v === null || v === "") return null;
+  const at = typeof v === "number" ? v : Date.parse(String(v));
+  if (!Number.isFinite(at) || at > now + DAY || at < now - 50 * 365 * DAY) throw new SecurityError(400, "Son işlem tarihi geçerli ve geçmişte olmalı.", "INVALID_INPUT");
+  return Math.min(at, now);
+};
+
 /** Vade: son işlem + aralık. Aralık yoksa "yok"; aralık var ama hiç işlem yoksa gecikmiş sayılır. */
 export function dueOf(last: number | null, intervalDays: number | null, now = Date.now()): Due {
   if (!intervalDays) return { at: null, level: "yok" };
@@ -117,6 +125,7 @@ export async function createAsset(actor: RequestActor, input: Record<string, unk
   if (!name) throw new SecurityError(400, "Varlık adını yazın.", "INVALID_INPUT");
   const owner = typeof input.ownerType === "string" && Object.hasOwn(OWNER_TYPES, input.ownerType) ? input.ownerType : "hastane";
   const mInt = days(input.maintenanceIntervalDays), cInt = days(input.calibrationIntervalDays);
+  const lastM = mInt ? pastDate(input.lastMaintenanceAt, now) : null, lastC = cInt ? pastDate(input.lastCalibrationAt, now) : null;
   const prefix = ASSET_KINDS[kind].prefix;
   const fields = [text(input.category, 60), text(input.brand, 60), text(input.model, 60), text(input.serial, 60)];
   const location = text(input.location, 80);
@@ -124,8 +133,8 @@ export async function createAsset(actor: RequestActor, input: Record<string, unk
   for (let attempt = 0; attempt < AUDIT_ATTEMPTS; attempt++) {
     const max = await d1().prepare("SELECT max(CAST(substr(code,5) AS INTEGER)) AS n FROM assets WHERE code LIKE ?").bind(`${prefix}-%`).first<number>("n");
     const code = `${prefix}-${String(Number(max ?? 0) + 1).padStart(4, "0")}`;
-    const change = d1().prepare(`INSERT INTO assets(code,name,kind,category,brand,model,serial,owner_type,unit_code,location,status,maintenance_interval_days,calibration_interval_days,created_by,created_at,updated_at)
-      VALUES(?,?,?,?,?,?,?,?,?,?,'aktif',?,?,?,?,?)`).bind(code, name, kind, ...fields, owner, unit.code, location, mInt, cInt, actor.email, now, now);
+    const change = d1().prepare(`INSERT INTO assets(code,name,kind,category,brand,model,serial,owner_type,unit_code,location,status,maintenance_interval_days,calibration_interval_days,last_maintenance_at,last_calibration_at,created_by,created_at,updated_at)
+      VALUES(?,?,?,?,?,?,?,?,?,?,'aktif',?,?,?,?,?,?,?)`).bind(code, name, kind, ...fields, owner, unit.code, location, mInt, cInt, lastM, lastC, actor.email, now, now);
     try {
       await writeWithAudit(change, { actor: actor.email, action: "asset.created", resource: code, detail: `${ASSET_KINDS[kind].label} · ${unit.name}` }, false);
       return { code };

@@ -6,7 +6,7 @@ import { getDb } from "../db";
 import { eq, sql } from "drizzle-orm";
 import { colorCodeTeams, emergencyCodes } from "../db/schema";
 import { commitWithAudit, isStateConflict, requireRow } from "./audit";
-import { findUnit } from "./hospital-units";
+import { findUnit, HOSPITAL_UNITS } from "./hospital-units";
 import { notificationStatements, roleRecipients, unitRecipients } from "./notifications";
 import { redactForDisplay, redactPII } from "./privacy";
 import { requireOperationalWriter, SecurityError, type RequestActor } from "./security";
@@ -61,6 +61,7 @@ export async function listCodes(actor: RequestActor) {
     open: open.map((r) => view(r, actor, teams)), history: history.map((r) => view(r, actor, teams)),
     colors: Object.entries(COLOR_CODES).map(([code, c]) => ({ code, label: c.label, meaning: c.meaning, teams: teams[code as Color].map((u) => findUnit(u).name), teamCodes: teams[code as Color] })),
     canDrill: MANAGERS.includes(actor.role), canSetTeams: actor.role === "operations_manager",
+    ...(actor.role === "operations_manager" ? { units: HOSPITAL_UNITS.map((u) => ({ code: u.code, name: u.name })) } : {}),
   };
 }
 

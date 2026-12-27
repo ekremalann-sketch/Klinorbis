@@ -9,6 +9,7 @@ import { admissionTimer, DECISION_LIMIT_MIN, DECISION_WARN_MIN, ER_LIMIT_MIN, ER
 import { isStateConflict } from "./audit";
 import { automationStopped } from "./automation-policy";
 import { bedReadySql } from "./bed-truth";
+import { chainPathOf } from "./chain-path";
 import { unitLabelOf } from "./guided-intake";
 import { notificationStatements, roleRecipients, unitRecipients, type NotificationInput } from "./notifications";
 
@@ -41,12 +42,12 @@ export async function runOpsReminders(db: Db, now = new Date()) {
 
   // 1) Süreç zincirleri: hedef aşılınca birim sorumlusu (ve işi üstlenen), 30 dk sonra operasyon yöneticisi.
   for (const level of [1, 2] as const) {
-    const chains = await db.all<{ reference: string; title: string; current_unit_code: string; current_owner: string | null; sla_due_at: number }>(sql`SELECT reference,title,current_unit_code,current_owner,sla_due_at FROM process_chains c
+    const chains = await db.all<{ reference: string; title: string; current_unit_code: string; current_owner: string | null; sla_due_at: number; visit_reference: string | null; step_kind: string | null }>(sql`SELECT reference,title,current_unit_code,current_owner,sla_due_at,visit_reference,step_kind FROM process_chains c
       WHERE status IN ('acik','islemde','onay_bekliyor') AND sla_due_at<=${t - (level - 1) * REMINDER_SECOND_MINUTES * MIN} AND ${pending(sql`'chain-late:'||c.reference||':'||c.current_unit_code||':'||${level}`)} ORDER BY sla_due_at LIMIT ${BATCH}`);
     for (const c of chains) {
       const late = Math.floor((t - c.sla_due_at) / MIN), unit = unitLabelOf(c.current_unit_code);
       const to = level === 1 ? [...await managers(c.current_unit_code), ...(c.current_owner ? [c.current_owner] : [])] : ops;
-      sent += await once(db, `chain-late:${c.reference}:${c.current_unit_code}:${level}`, to, { kind: "escalation", title: level === 1 ? `Geciken iş: ${unit}` : `Yönetime yükseldi: ${unit}`, detail: `${c.title} · hedef süre ${minutesText(late)} aşıldı.`, path: `/izleme?kayit=${c.reference}` }, now);
+      sent += await once(db, `chain-late:${c.reference}:${c.current_unit_code}:${level}`, to, { kind: "escalation", title: level === 1 ? `Geciken iş: ${unit}` : `Yönetime yükseldi: ${unit}`, detail: `${c.title} · hedef süre ${minutesText(late)} aşıldı.`, path: chainPathOf({ reference: c.reference, visitReference: c.visit_reference, stepKind: c.step_kind }) }, now);
     }
   }
 
@@ -92,6 +93,17 @@ export async function runOpsReminders(db: Db, now = new Date()) {
   // 5) DÖF termini geçti.
   const actions = await db.all<{ reference: string; owner_unit: string; summary: string }>(sql`SELECT reference,owner_unit,summary FROM quality_incidents i WHERE status='dof_acildi' AND action_due_at<=${t} AND ${pending(sql`'dof-due:'||i.reference`)} LIMIT ${BATCH}`);
   for (const i of actions) sent += await once(db, `dof-due:${i.reference}`, [...await managers(i.owner_unit), ...await unitRecipients(db, "KLT", ["unit_manager"])], { kind: "escalation", title: `DÖF termini geçti: ${unitLabelOf(i.owner_unit)}`, detail: i.summary, path: "/sks-kalite?sekme=incidents" }, now);
+
+  // 6) Depo: miadı geçen parti ve kurumun belirlediği uyarı gününe giren parti (ayar yoksa yalnız geçmiş miat).
+  const day = (ms: number) => new Date(ms + 3 * HOUR).toISOString().slice(0, 10), today = day(t);
+  const [warn] = await db.all<{ days: number | null }>(sql`SELECT target_minutes AS days FROM flow_settings WHERE step_kind='stok-miat'`);
+  const limit = warn?.days ? day(t + warn.days * 24 * HOUR) : today;
+  const lots = await db.all<{ id: number; lot: string; qty: number; expires_on: string; name: string; unit_label: string; store_unit: string }>(sql`SELECT l.id,l.lot,l.qty,l.expires_on,i.name,i.unit_label,i.store_unit FROM stock_lots l JOIN stock_items i ON i.code=l.item_code
+    WHERE l.qty>0 AND i.active=1 AND l.expires_on IS NOT NULL AND (l.expires_on<${today} OR l.expires_on<=${limit}) AND ${pending(sql`'stock-exp:'||l.id||':'||CASE WHEN l.expires_on<${today} THEN 'gecti' ELSE 'yakin' END`)} ORDER BY l.expires_on LIMIT ${BATCH}`);
+  for (const l of lots) {
+    const expired = l.expires_on < today;
+    sent += await once(db, `stock-exp:${l.id}:${expired ? "gecti" : "yakin"}`, await managers(l.store_unit), { kind: expired ? "escalation" : "task", title: expired ? "Miadı geçen malzeme" : "Miadı yaklaşan malzeme", detail: `${l.name} · parti ${l.lot} · ${l.qty} ${l.unit_label} · ${l.expires_on.split("-").reverse().join(".")}`, path: "/depo" }, now);
+  }
 
   return { sent, paused: false };
 }

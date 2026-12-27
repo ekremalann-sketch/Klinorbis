@@ -9,7 +9,7 @@
 import { desc, eq, sql, type SQL } from "drizzle-orm";
 import type { getDb } from "../db";
 import { processChainHops, processChains, routingRules } from "../db/schema";
-import { commitWithAudit, isStateConflict, requireRow } from "./audit";
+import { commitWithAudit, isStateConflict, requireRow, type AuditEntry } from "./audit";
 import {
   CHANNEL_ENTRY_POINTS,
   isIntakeChannel,
@@ -89,6 +89,10 @@ export type ProcessChainDTO = {
   allowedActions: ChainAction[];
   /** İşlem düğmesi yoksa nedeni (ör. "Bağımsız onay bekleniyor"). */
   waitingFor: string | null;
+  /** Hasta akışı veya depo adımı: işlem kendi ekranından yapılır. */
+  visitReference?: string | null;
+  stepKind?: string | null;
+  priority?: string | null;
   hops: ChainHopDTO[];
 };
 
@@ -136,6 +140,8 @@ function approvedThisStage(hops: HopRow[], email: string) {
 export function chainActions(actor: RequestActor, chain: ChainRow, hops: HopRow[]): { actions: ChainAction[]; waitingFor: string | null } {
   if (CLOSED_STATUSES.has(chain.status)) return { actions: [], waitingFor: null };
   const waiting = chain.status === "acik" ? "Birimin kabulü bekleniyor" : chain.status === "onay_bekliyor" ? "Bağımsız onay bekleniyor" : "İşi üstlenen görevli çalışıyor";
+  // Hasta akışı ve depo adımlarının ek kuralları (teslim doğrulaması, stok, yatak) vardır; genel düğmeler bu kayıtlarda sunulmaz.
+  if (chain.stepKind) return { actions: [], waitingFor: waiting };
   if (!WRITER_ROLES.has(actor.role) || !canAccessUnit(actor, chain.currentUnitCode)) return { actions: [], waitingFor: waiting };
   const manager = MANAGER_ROLES.has(actor.role), owner = chain.currentOwner === actor.email;
   const independent = APPROVER_ROLES.has(actor.role) && !workedOn(chain, hops, actor.email) && !approvedThisStage(hops, actor.email);
@@ -201,6 +207,9 @@ function serializeChain(actor: RequestActor, row: ChainRow, hops: HopRow[], nowM
     closedAt,
     allowedActions: actions,
     waitingFor,
+    visitReference: row.visitReference,
+    stepKind: row.stepKind,
+    priority: row.priority,
     hops: hops.map(serializeHop),
   };
 }
@@ -208,6 +217,9 @@ function serializeChain(actor: RequestActor, row: ChainRow, hops: HopRow[], nowM
 /** Görünürlük veritabanında uygulanır: sayfa numarası değiştirmek başka birimin kaydını açmaz, yoğun kurumda
  *  küçük birimin kaydı başka birimlerin kayıtları arasında kaybolmaz. */
 function visibleChains(actor: RequestActor): SQL {
+  return sql`(${visibleByUnit(actor)} AND (process_chains.step_kind IS NULL OR NOT EXISTS (SELECT 1 FROM simops_members m WHERE m.email=${actor.email}) OR EXISTS (SELECT 1 FROM simops_members m WHERE m.email=${actor.email} AND m.tenant='SIM-KURUM-A')))`;
+}
+function visibleByUnit(actor: RequestActor): SQL {
   if (actor.canSeeAllUnits) return sql`1=1`;
   const units = sql`(SELECT value FROM json_each(${JSON.stringify(actor.unitCodes)}))`;
   return sql`(process_chains.intake_actor=${actor.email} OR process_chains.current_owner=${actor.email} OR process_chains.current_unit_code IN ${units}
@@ -259,7 +271,7 @@ export async function getChainWithHops(db: Db, reference: string) {
   return { chain, hops };
 }
 
-type Change = {
+export type Change = {
   chain: ChainRow; hops: HopRow[]; now: Date;
   set: Partial<Pick<ChainRow, "currentUnitCode" | "currentOwner" | "status" | "closedAt">>;
   hop: { action: HopAction; toUnitCode: string; givenBy: string | null; receivedBy: string | null; decision: string | null; reason: string };
@@ -267,14 +279,14 @@ type Change = {
   notify?: Statement[];
 };
 /** Tek yazım yolu: okunan durum hâlâ geçerliyse zincir, adım, bildirim ve denetim kaydı birlikte yazılır. */
-async function commitChange(db: Db, actor: RequestActor, c: Change) {
+export function changeParts(db: Db, actor: RequestActor, c: Change): { statements: Statement[]; audit: AuditEntry } {
   const last = c.hops[c.hops.length - 1];
   const nextIndex = (last?.hopIndex ?? -1) + 1;
   const reference = c.chain.reference;
   const unchanged = sql`SELECT 1 FROM process_chains WHERE reference=${reference} AND status=${c.chain.status} AND current_unit_code=${c.chain.currentUnitCode}
     AND current_owner IS ${c.chain.currentOwner} AND (SELECT COALESCE(MAX(hop_index),-1) FROM process_chain_hops WHERE chain_reference=${reference})=${last?.hopIndex ?? -1}`;
-  try {
-    await commitWithAudit(db, [
+  return {
+    statements: [
       ...requireRow(db, unchanged),
       db.update(processChains).set({ ...c.set, updatedAt: c.now }).where(eq(processChains.reference, reference)),
       db.insert(processChainHops).values({
@@ -285,7 +297,15 @@ async function commitChange(db: Db, actor: RequestActor, c: Change) {
         createdAt: c.now,
       }),
       ...(c.notify ?? []),
-    ], [{ actor: actor.email, action: c.audit.action, resource: reference, detail: `${c.audit.detail}; hop:${nextIndex}` }]);
+    ],
+    audit: { actor: actor.email, action: c.audit.action, resource: reference, detail: `${c.audit.detail}; hop:${nextIndex}` },
+  };
+}
+async function commitChange(db: Db, actor: RequestActor, c: Change) {
+  const reference = c.chain.reference;
+  try {
+    const { statements, audit } = changeParts(db, actor, c);
+    await commitWithAudit(db, statements, [audit]);
   } catch (error) {
     if (!isStateConflict(error)) throw error;
     const fresh = await getChainWithHops(db, reference);
@@ -305,6 +325,24 @@ async function unitNotice(db: Db, actor: RequestActor, unitCode: string, referen
 }
 const personNotice = (db: Db, actor: RequestActor, emails: (string | null)[], reference: string, title: string, detail: string, key: string, now: Date) =>
   notificationStatements(db, emails.filter((e): e is string => !!e && e !== actor.email), { kind: "task", title, detail, path: chainPath(reference), key }, now);
+
+export type StepInput = { stepKind: string; title: string; fromUnit: string; toUnit: string; caller: string; location?: string | null; visitReference?: string | null; priority?: string | null; targetMinutes?: number | null; reason: string };
+/** Hasta akışı/depo adımını aynı zincir motorunda açan ifadeler; başka yazımlarla aynı işlemde kullanılmak üzere döner. */
+export function openStepParts(db: Db, actor: RequestActor, s: StepInput, now: Date): { reference: string; statements: Statement[]; audit: AuditEntry } {
+  const reference = makeChainReference();
+  return {
+    reference,
+    statements: [
+      db.insert(processChains).values({
+        reference, sourceChannel: "Uygulama", callerRef: s.caller, requestTypeCode: s.stepKind, title: s.title, location: s.location ?? null, intakeActor: actor.email,
+        currentUnitCode: s.toUnit, currentOwner: null, status: "acik", slaDueAt: s.targetMinutes ? new Date(now.getTime() + s.targetMinutes * 60_000) : null,
+        createdAt: now, updatedAt: now, closedAt: null, visitReference: s.visitReference ?? null, stepKind: s.stepKind, priority: s.priority ?? null,
+      }),
+      db.insert(processChainHops).values({ chainReference: reference, hopIndex: 0, action: "yonlendirildi", fromUnitCode: s.fromUnit, toUnitCode: s.toUnit, givenBy: actor.email, receivedBy: null, decision: null, reason: s.reason, durationSec: 0, createdAt: now }),
+    ],
+    audit: { actor: actor.email, action: "chain.create", resource: reference, detail: `step:${s.stepKind}; to:${s.toUnit}${s.visitReference ? `; visit:${s.visitReference}` : ""}` },
+  };
+}
 
 export async function createChain(
   db: Db,
@@ -415,6 +453,7 @@ async function openChain(db: Db, actor: RequestActor, reference: string, closedM
   const found = await getChainWithHops(db, reference);
   requireUnitAccess(actor, found.chain.currentUnitCode);
   if (CLOSED_STATUSES.has(found.chain.status)) throw new SecurityError(409, closedMessage, "CHAIN_CLOSED");
+  if (found.chain.stepKind) throw new SecurityError(409, found.chain.stepKind === "depo" ? "Bu istek Depo ekranından yürütülür." : "Bu adım Hasta akışı ekranından yürütülür.", "STEP_MANAGED");
   return found;
 }
 

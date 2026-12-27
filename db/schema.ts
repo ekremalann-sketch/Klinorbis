@@ -596,7 +596,12 @@ export const processChains = sqliteTable("process_chains", {
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
   closedAt: integer("closed_at", { mode: "timestamp_ms" }),
+  // Hasta akışı ve depo adımları (0027): aynı zincir motoru; dolu ise kayıt kendi ekranından yürütülür.
+  visitReference: text("visit_reference"),
+  stepKind: text("step_kind"),
+  priority: text("priority"),
 }, (table) => [
+  index("process_chains_visit").on(table.visitReference),
   index("process_chains_unit_status").on(table.currentUnitCode, table.status),
   index("process_chains_intake_actor").on(table.intakeActor, table.status),
   index("process_chains_created").on(table.createdAt),
@@ -731,3 +736,79 @@ export const emergencyCodes = sqliteTable("emergency_codes", {
   closedAt: integer("closed_at"),
   closeNote: text("close_note"),
 });
+
+// Hasta akışı (0027): takma adlı ziyaret. Kimlik, tanı veya klinik içerik tutulmaz; adımlar process_chains kayıtlarıdır.
+export const patientVisits = sqliteTable("patient_visits", {
+  reference: text("reference").primaryKey(),
+  patientCode: text("patient_code").notNull(),
+  entry: text("entry").notNull(),
+  appointmentRef: text("appointment_ref"),
+  branchUnit: text("branch_unit").notNull(),
+  careUnit: text("care_unit").notNull(),
+  bedId: text("bed_id"),
+  queueDay: text("queue_day").notNull(),
+  queueNo: integer("queue_no").notNull(),
+  provision: text("provision").notNull().default("bekliyor"),
+  status: text("status").notNull().default("acik"),
+  dischargeDecidedAt: integer("discharge_decided_at", { mode: "timestamp_ms" }),
+  dischargeDecidedBy: text("discharge_decided_by"),
+  outcome: text("outcome"),
+  openedBy: text("opened_by").notNull(),
+  openedAt: integer("opened_at", { mode: "timestamp_ms" }).notNull(),
+  closedAt: integer("closed_at", { mode: "timestamp_ms" }),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+  version: integer("version").notNull().default(1),
+}, (table) => [
+  uniqueIndex("patient_visits_one_open").on(table.patientCode).where(sql`status = 'acik'`),
+  uniqueIndex("patient_visits_queue").on(table.branchUnit, table.queueDay, table.queueNo),
+  index("patient_visits_care").on(table.careUnit, table.status),
+]);
+
+// Kurum ayarı: adımın sorumlu birimi ve hedef süresi. Satır yoksa ürün hedef süre üretmez.
+export const flowSettings = sqliteTable("flow_settings", {
+  stepKind: text("step_kind").primaryKey(),
+  unitCode: text("unit_code"),
+  targetMinutes: integer("target_minutes"),
+  updatedBy: text("updated_by").notNull(),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+});
+
+// Depo: malzeme kartı, parti (miat) bazında stok, hareket defteri ve istek ayrıntısı. İsteğin durumu process_chains kaydındadır.
+export const stockItems = sqliteTable("stock_items", {
+  code: text("code").primaryKey(),
+  name: text("name").notNull(),
+  unitLabel: text("unit_label").notNull(),
+  storeUnit: text("store_unit").notNull(),
+  minQty: integer("min_qty"),
+  maxQty: integer("max_qty"),
+  active: integer("active", { mode: "boolean" }).notNull().default(true),
+  createdBy: text("created_by").notNull(),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+  version: integer("version").notNull().default(1),
+});
+export const stockLots = sqliteTable("stock_lots", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  itemCode: text("item_code").notNull(),
+  lot: text("lot").notNull(),
+  expiresOn: text("expires_on"),
+  qty: integer("qty").notNull(),
+}, (table) => [uniqueIndex("stock_lots_item_lot").on(table.itemCode, table.lot)]);
+export const stockMovements = sqliteTable("stock_movements", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  itemCode: text("item_code").notNull(),
+  lot: text("lot").notNull(),
+  kind: text("kind").notNull(),
+  qty: integer("qty").notNull(),
+  reference: text("reference"),
+  actor: text("actor").notNull(),
+  at: integer("at", { mode: "timestamp_ms" }).notNull(),
+}, (table) => [index("stock_movements_item").on(table.itemCode, table.at), index("stock_movements_ref").on(table.reference)]);
+export const stockRequests = sqliteTable("stock_requests", {
+  chainReference: text("chain_reference").primaryKey(),
+  itemCode: text("item_code").notNull(),
+  qty: integer("qty").notNull(),
+  requesterUnit: text("requester_unit").notNull(),
+  approvedBy: text("approved_by"),
+  issuedBy: text("issued_by"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+}, (table) => [index("stock_requests_item").on(table.itemCode)]);

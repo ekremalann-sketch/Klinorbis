@@ -6,9 +6,12 @@ import { operationalTasks, staffAccounts, unitMemberships } from "../db/schema";
 import { visibleTask } from "./training-filter";
 import { findUnit, HOSPITAL_UNITS } from "./hospital-units";
 import { myWorkDecorate, shiftAvailability } from "./my-work";
+import { chainPathOf } from "./chain-path";
 import { SecurityError, type RequestActor } from "./security";
 
 type Db = ReturnType<typeof getDb>;
+
+const withPath = <T extends { reference: string; visitReference?: string | null; stepKind?: string | null }>(c: T) => ({ ...c, openPath: chainPathOf(c) });
 
 export async function myUnit(db: Db, actor: RequestActor, unitCode?: string, now = new Date()) {
   if (!["unit_manager", "operations_manager"].includes(actor.role)) throw new SecurityError(403, "Birimim ekranını birim sorumlusu ve operasyon yöneticisi kullanır.", "MANAGER_REQUIRED");
@@ -23,7 +26,7 @@ export async function myUnit(db: Db, actor: RequestActor, unitCode?: string, now
   const work = tasks.filter((t) => t.status !== "completed");
   const d1 = (globalThis as typeof globalThis & { __KLINORBIS_DB?: D1Database }).__KLINORBIS_DB;
   const bedChecks = d1
-    ? (await d1.prepare("SELECT id, bed, owner, created_at FROM simops_jobs WHERE unit = ? AND kind = 'cleaning' AND status = 'check' ORDER BY created_at ASC LIMIT 50").bind(selected).all<{ id: string; bed: string; owner: string | null; created_at: number }>()).results
+    ? (await d1.prepare("SELECT id, bed, owner, created_at FROM simops_jobs WHERE tenant = COALESCE((SELECT MIN(tenant) FROM simops_members WHERE email = ?), 'SIM-KURUM-A') AND unit = ? AND kind = 'cleaning' AND status = 'check' ORDER BY created_at ASC LIMIT 50").bind(actor.email, selected).all<{ id: string; bed: string; owner: string | null; created_at: number }>()).results
     : [];
   const bedInspectionItems = bedChecks.map((j) => ({
     reference: j.id,
@@ -39,6 +42,10 @@ export async function myUnit(db: Db, actor: RequestActor, unitCode?: string, now
     blockedReason: null,
     helpRequested: false,
     action: j.owner === actor.email ? "none" : "inspect",
+    actionLabel: "Kontrol ekranını aç",
+    why: j.owner === actor.email ? "Temizliği siz yaptınız; kontrolü başka bir yetkili yapar." : "",
+    escalationLevel: 0,
+    nextStep: null,
     link: `/temizlik?yatak=${j.bed}`,
     source: "simops",
     flow: null,
@@ -61,5 +68,5 @@ export async function myUnit(db: Db, actor: RequestActor, unitCode?: string, now
     .where(and(inArray(operationalTasks.assignedUser, members.map((m) => m.email).concat("—")), notInArray(operationalTasks.status, ["completed", "cancelled", "scheduled"]))).groupBy(operationalTasks.assignedUser) : [];
   const people = members.map((m) => ({ email: m.email, label: m.label, open: Number(load.find((l) => l.email === m.email)?.n ?? 0), shift: shifts.get(m.email) ?? "bilinmiyor" }))
     .sort((a, b) => (a.shift === "vardiya_disi" ? 1 : 0) - (b.shift === "vardiya_disi" ? 1 : 0) || a.open - b.open);
-  return { units: units.map((u) => ({ code: u, name: findUnit(u).name })), selected: { code: selected, name: findUnit(selected).name }, groups, people, chains };
+  return { units: units.map((u) => ({ code: u, name: findUnit(u).name })), selected: { code: selected, name: findUnit(selected).name }, groups, people, chains: chains.map(withPath) };
 }
