@@ -9,7 +9,7 @@
 //  - Sonucu veya raporu giren kişi onaylayamaz.
 import { and, desc, eq, sql, type SQL } from "drizzle-orm";
 import type { getDb } from "../db";
-import { orderResults, processChainHops, processChains, serviceCatalog, staffAccounts, visitCharges, visitOrders, visitPayments, visitRecords } from "../db/schema";
+import { orderEvents, orderResults, orderRevisions, processChainHops, processChains, serviceCatalog, staffAccounts, visitCharges, visitOrders, visitPayments, visitRecords } from "../db/schema";
 import { commitAllWithAudit, requireRow } from "./audit";
 import { demoWritesAllowed } from "./automation-policy";
 import { openStepParts } from "./chain-tracker";
@@ -23,6 +23,7 @@ import {
 } from "./patient-visits";
 import { recordRead } from "./read-audit";
 import { cleanText, type RequestActor } from "./security";
+import { askNumber, rangeSide, readNumber, readResult } from "./tr-number";
 import { isOrderKind, ORDER_FINAL, ORDER_PATHS, ORDER_STATUS, PAYMENT_METHODS, RECORD_KINDS, STEP_LABELS, type OrderKind, type RecordKind } from "./visit-steps";
 
 type Db = ReturnType<typeof getDb>;
@@ -51,16 +52,11 @@ const amount = (value: unknown, field: string) => {
 };
 const numberOf = (value: unknown, field: string): number | null => {
   if (value === null || value === undefined || value === "") return null;
-  const n = Number(String(value).trim().replace(",", "."));
-  if (!Number.isFinite(n) || Math.abs(n) > 1e9) fail(422, `${field} sayı olmalı.`, "INVALID_NUMBER");
-  return n;
+  const n = typeof value === "number" ? { kind: "number" as const, value } : readNumber(String(value));
+  if (n.kind === "ambiguous") return fail(422, `${field} iki türlü okunabilir: ${askNumber(n.options)} Hangisiyse öyle yazın.`, "NUMBER_AMBIGUOUS");
+  if (n.kind !== "number" || !Number.isFinite(n.value) || Math.abs(n.value) > 1e9) return fail(422, `${field} sayı olmalı.`, "INVALID_NUMBER");
+  return n.value;
 };
-/** Yalnız aritmetik karşılaştırma: değer sayıysa ve laboratuvar aralık girdiyse altında/üstünde bilgisi. Klinik anlam taşımaz. */
-export function rangeSide(value: string, low: number | null, high: number | null): "alt" | "ust" | null {
-  if (!/^[+-]?\d+([.,]\d+)?$/.test(value.trim())) return null;
-  const n = Number(value.trim().replace(",", "."));
-  return low !== null && n < low ? "alt" : high !== null && n > high ? "ust" : null;
-}
 
 // ---- Erişim ------------------------------------------------------------------------------------------------------
 /** Eğitim veritabanında yönetici sentetik dosyaların tamamını görebilir; kurum veritabanında klinik içerik yöneticiye kapalıdır. */
@@ -68,6 +64,10 @@ const trainingAdmin = (a: RequestActor) => admin(a) && demoWritesAllowed();
 const careTeam = (a: RequestActor, v: Visit) => ["clinician", "unit_manager"].includes(a.role) && (own(a, v.careUnit) || own(a, v.branchUnit));
 const consultant = (a: RequestActor, v: Visit, orders: Order[]) => v.status === "acik" && a.role === "clinician" && orders.some((o) => o.kind === "konsultasyon" && o.status !== "iptal" && own(a, o.unitCode));
 const readsContent = (a: RequestActor, v: Visit, orders: Order[]) => careTeam(a, v) || consultant(a, v, orders) || trainingAdmin(a);
+/** Klinik metni (not, konsültasyon cevabı, işlem kaydı) okuyabilen görevler; büro görevlisi birimde olsa da okumaz. */
+const clinicalRole = (a: RequestActor) => ["clinician", "unit_manager"].includes(a.role);
+/** Tetkik adını hastayı izleyen birim ve istemi yürüten birim görür; kayıt, vezne, yönetim ve gözetim yalnız sayı görür. */
+const seesName = (a: RequestActor, o: Pick<Order, "kind" | "unitCode" | "requestedUnit">) => own(a, o.unitCode) || own(a, o.requestedUnit) || (o.kind === "lab" && a.unitCodes.some((u) => SAMPLE_UNITS.includes(u))) || trainingAdmin(a);
 const cashier = (a: RequestActor) => admin(a) || own(a, "VZN");
 
 async function loadOrder(db: Db, actor: RequestActor, reference: string) {
@@ -89,7 +89,7 @@ function requireOrderer(actor: RequestActor, { visit, steps }: Loaded) {
 type Draft = { kind: OrderKind; code: string; name: string; unit: string; note: string | null; target: number | null };
 function openOrder(db: Db, actor: RequestActor, w: Work, visit: Visit, d: Draft, priority: string, now: Date, set: Partial<Order> = {}) {
   const reference = ref("IST", now), due = d.target ? new Date(now.getTime() + d.target * 60_000) : null;
-  const part = openStepParts(db, actor, { stepKind: d.kind, title: `${d.name} · ${visit.patientCode}`, fromUnit: visit.careUnit, toUnit: d.unit, caller: reference, location: d.name, visitReference: visit.reference, priority, targetMinutes: d.target, reason: `${d.name} istendi.` }, now);
+  const part = openStepParts(db, actor, { stepKind: d.kind, title: `${STEP_LABELS[d.kind]} · ${visit.patientCode}`, fromUnit: visit.careUnit, toUnit: d.unit, caller: reference, location: null, visitReference: visit.reference, priority, targetMinutes: d.target, reason: "İstem birime iletildi." }, now);
   w.statements.push(...part.statements, db.insert(visitOrders).values({
     reference, institution: institutionOf(actor), visitReference: visit.reference, chainReference: part.reference, kind: d.kind, serviceCode: d.code, serviceName: d.name, unitCode: d.unit, requestedUnit: visit.careUnit, priority, note: d.note,
     status: "istendi", dueAt: due, createdBy: actor.email, createdAt: now, updatedAt: now, ...set,
@@ -119,7 +119,7 @@ export async function createOrders(db: Db, actor: RequestActor, reference: strin
     const existing = await db.select({ code: visitOrders.serviceCode, name: visitOrders.serviceName }).from(visitOrders).where(sql`visit_reference=${reference} AND status NOT IN ${list(ORDER_FINAL)}`);
     const settings = await settingsMap(db), target = (kind: string, value: number | null) => value ?? settings.get(kind)?.targetMinutes ?? null;
     const drafts: Draft[] = services.map((s) => ({ kind: s.kind as OrderKind, code: s.code, name: s.name, unit: s.unitCode ?? visit.careUnit, note, target: target(s.kind, s.targetMinutes) }));
-    if (consult) drafts.push({ kind: "konsultasyon", code: `KONS-${consult}`, name: `${unitLabelOf(consult)} konsültasyonu`, unit: consult, note, target: target("konsultasyon", null) });
+    if (consult) { const [fee] = await servicesByCode(db, actor, [`KONS-${consult}`]); drafts.push({ kind: "konsultasyon", code: `KONS-${consult}`, name: `${unitLabelOf(consult)} konsültasyonu`, unit: consult, note, target: target("konsultasyon", fee?.targetMinutes ?? null) }); }
     const twice = drafts.find((d) => existing.some((e) => e.code === d.code));
     if (twice) fail(409, `${twice.name} için sonuçlanmamış istem var.`, "ORDER_ALREADY_OPEN");
     const now = new Date(), w = work(), refs: string[] = [];
@@ -128,7 +128,7 @@ export async function createOrders(db: Db, actor: RequestActor, reference: strin
     // Birim başına tek bildirim: panel istemi laboratuvara 10 ayrı bildirim olarak düşmez.
     for (const unit of new Set(drafts.map((d) => d.unit))) {
       const mine = drafts.filter((d) => d.unit === unit);
-      w.statements.push(...await notice(db, actor, [unit], [], visit, `${priority === "Acil" ? "Acil · " : ""}Yeni istem: ${mine.length === 1 ? mine[0].name : `${mine.length} hizmet`}`, `${visit.patientCode} · ${unitLabelOf(visit.careUnit)}`, `order:${refs[0]}:${unit}`, now, ORDER_PATHS[mine[0].kind]));
+      w.statements.push(...await notice(db, actor, [unit], [], visit, `${priority === "Acil" ? "Acil · " : ""}Yeni istem: ${mine.length} hizmet`, `${visit.patientCode} · ${unitLabelOf(visit.careUnit)}`, `order:${refs[0]}:${unit}`, now, ORDER_PATHS[mine[0].kind]));
     }
     w.audits.push({ actor: actor.email, action: "order.create", resource: visit.reference, detail: `orders:${refs.join(",")}; priority:${priority}`.slice(0, 480) });
     await commitAllWithAudit(db, w.statements, w.audits);
@@ -153,6 +153,7 @@ const RULES: Record<string, Rule> = {
   report: { kinds: ["goruntuleme"], from: ["cekildi"], who: unitExpert, label: "Rapor yaz" },
   approve: { kinds: ["lab", "goruntuleme"], from: REPORTED, who: (a, o) => unitExpert(a, o) && o.resultedBy !== a.email, label: "Onayla" },
   return: { kinds: ["lab", "goruntuleme"], from: REPORTED, who: unitExpert, label: "Düzeltmeye gönder" },
+  correct: { kinds: ["lab", "goruntuleme"], from: ["onaylandi"], who: unitExpert, label: "Onaylı sonucu düzelt" },
   take: { kinds: ["konsultasyon"], from: ["istendi"], who: unitExpert, label: "Üstlen" },
   answer: { kinds: ["konsultasyon"], from: ["istendi", "kabul_edildi"], who: (a, o) => unitExpert(a, o) && (!o.receivedBy || o.receivedBy === a.email), label: "Cevapla" },
   perform: { kinds: ["islem"], from: ["istendi"], who: (a, o) => own(a, o.unitCode) && ["clinician", "unit_manager"].includes(a.role), label: "Yapıldı olarak kaydet" },
@@ -164,7 +165,7 @@ const allowed = (rule: Rule, a: RequestActor, o: Order, v: Visit) => rule.kinds.
 export async function advanceOrder(db: Db, actor: RequestActor, reference: string, input: Record<string, unknown>) {
   await flowWriteScope(db, actor);
   const name = String(input.step ?? ""), rule = Object.hasOwn(RULES, name) ? RULES[name] : fail(422, "İstem adımı geçersiz.", "INVALID_STEP");
-  const reason = ["refuse", "return", "decline", "cancel"].includes(name) ? clinicalText(input.reason, "Gerekçe", 5, 300) : null;
+  const reason = ["refuse", "return", "correct", "decline", "cancel"].includes(name) ? clinicalText(input.reason, "Gerekçe", 5, 300) : null;
   const text = ["report", "answer", "perform"].includes(name) ? clinicalText(input.text, name === "report" ? "Rapor" : name === "answer" ? "Cevap" : "İşlem kaydı", 10, 4000) : null;
   const rows = name === "result" ? resultRows(input.results) : [];
   return atomically(async () => {
@@ -175,6 +176,7 @@ export async function advanceOrder(db: Db, actor: RequestActor, reference: strin
     if (!rule.who(actor, order, visit)) fail(403, name === "answer" && order.receivedBy ? `Bu isteği ${maskEmail(order.receivedBy)} üstlendi.` : "Bu adım biriminizin veya görevinizin yetkisinde değil.", "ORDER_ACCESS_DENIED");
     if (!allowed(rule, actor, order, visit)) fail(409, `Bu istem şu an "${ORDER_STATUS[order.status]}" durumunda; adım uygulanamaz.`, "ORDER_STATE");
     const now = new Date(), w = work(), set: Partial<Order> = {}, chainSet: Partial<typeof processChains.$inferInsert> = {};
+    const history = await db.select().from(orderRevisions).where(eq(orderRevisions.orderReference, reference)).orderBy(orderRevisions.revision), current = history.at(-1), corrected = history.some((r) => r.approvedAt);
     let hop = `${rule.label}.`, tell: { units: string[]; people: (string | null)[]; title: string; path: string } | null = null, charge = false, closes = false, cancelled = false;
     if (name === "collect") {
       set.status = "numune_alindi"; set.collectedAt = now; set.collectedBy = actor.email; set.barcode = `N${localDay(now).slice(2).replaceAll("-", "")}${crypto.randomUUID().replaceAll("-", "").slice(0, 7).toUpperCase()}`;
@@ -184,7 +186,7 @@ export async function advanceOrder(db: Db, actor: RequestActor, reference: strin
       if (String(input.barcode ?? "").trim().toUpperCase() !== order.barcode) fail(422, "Barkod bu istemin numunesiyle eşleşmiyor.", "BARCODE_MISMATCH");
       set.status = "kabul_edildi"; set.receivedAt = now; set.receivedBy = actor.email; chainSet.status = "islemde"; chainSet.currentOwner = actor.email; hop = "Numune barkodla kabul edildi."; charge = true;
     }
-    if (name === "refuse") { set.status = "numune_reddedildi"; set.reason = reason; set.barcode = null; hop = `Numune reddedildi: ${reason}`; tell = { units: [order.requestedUnit], people: [order.createdBy, order.collectedBy], title: "Numune reddedildi, yeniden alınmalı", path: filePath(visit.reference, "istemler") }; }
+    if (name === "refuse") { set.status = "numune_reddedildi"; set.reason = reason; set.barcode = null; hop = "Numune reddedildi."; tell = { units: [order.requestedUnit], people: [order.createdBy, order.collectedBy], title: "Numune reddedildi, yeniden alınmalı", path: filePath(visit.reference, "istemler") }; }
     if (name === "run") { set.status = "calisildi"; set.performedAt = now; set.performedBy = actor.email; hop = "Numune çalışıldı."; }
     if (name === "result") { set.status = "sonuc_girildi"; set.resultedAt = now; set.resultedBy = actor.email; hop = "Sonuç girildi, uzman onayı bekliyor."; tell = { units: [order.unitCode], people: [], title: "Sonuç onayı bekliyor", path: ORDER_PATHS.lab }; }
     if (name === "schedule") {
@@ -195,13 +197,19 @@ export async function advanceOrder(db: Db, actor: RequestActor, reference: strin
     }
     if (name === "shoot") { set.status = "cekildi"; set.performedAt = now; set.performedBy = actor.email; chainSet.status = "islemde"; chainSet.currentOwner = actor.email; hop = "Çekim yapıldı, rapor bekliyor."; charge = true; }
     if (name === "report") { set.status = "rapor_yazildi"; set.report = text; set.resultedAt = now; set.resultedBy = actor.email; hop = "Rapor yazıldı, onay bekliyor."; tell = { units: [order.unitCode], people: [], title: "Rapor onayı bekliyor", path: ORDER_PATHS.goruntuleme }; }
-    if (name === "approve") { set.status = "onaylandi"; set.approvedAt = now; set.approvedBy = actor.email; hop = "Uzman onayladı, sonuç hekime iletildi."; closes = true; tell = { units: [], people: [order.createdBy], title: `Sonuç hazır: ${order.serviceName}`, path: filePath(visit.reference, "sonuclar") }; }
-    if (name === "return") { set.status = order.kind === "lab" ? "calisildi" : "cekildi"; set.reason = reason; hop = `Düzeltmeye gönderildi: ${reason}`; tell = { units: [], people: [order.resultedBy], title: "Sonuç düzeltmeye gönderildi", path: ORDER_PATHS[order.kind as OrderKind] }; }
+    if (name === "approve") { set.status = "onaylandi"; set.approvedAt = now; set.approvedBy = actor.email; hop = corrected ? "Düzeltilen sonuç onaylandı, hekime iletildi." : "Uzman onayladı, sonuç hekime iletildi."; closes = true; tell = { units: [], people: [order.createdBy], title: `${corrected ? "Sonuç düzeltildi" : "Sonuç hazır"}: ${order.serviceName}`, path: filePath(visit.reference, "sonuclar") }; }
+    if (name === "return") { set.status = order.kind === "lab" ? "calisildi" : "cekildi"; set.reason = reason; hop = "Düzeltmeye gönderildi."; tell = { units: [], people: [order.resultedBy], title: "Sonuç düzeltmeye gönderildi", path: ORDER_PATHS[order.kind as OrderKind] }; }
+    if (name === "correct") {
+      // Onaylı sürüm dosyada kalır; yeni sürüm başka bir uzmanın onayından sonra geçerli olur. "Gördüm" bilgisi sıfırlanır.
+      Object.assign(set, { status: order.kind === "lab" ? "calisildi" : "cekildi", reason, approvedAt: null, approvedBy: null, closedAt: null, seenAt: null, seenBy: null });
+      Object.assign(chainSet, { status: "islemde", closedAt: null, currentOwner: actor.email }); hop = "Onaylı sonuç düzeltmeye alındı.";
+      tell = { units: [], people: [order.createdBy], title: `Sonuç düzeltiliyor: ${order.serviceName}`, path: filePath(visit.reference, "sonuclar") };
+    }
     if (name === "take") { set.status = "kabul_edildi"; set.receivedAt = now; set.receivedBy = actor.email; chainSet.currentOwner = actor.email; hop = "Konsültasyon üstlenildi."; tell = { units: [], people: [order.createdBy], title: "Konsültasyon üstlenildi", path: filePath(visit.reference, "istemler") }; }
     if (name === "answer") { set.status = "cevaplandi"; set.report = text; set.performedAt = now; set.performedBy = actor.email; hop = "Konsültasyon cevaplandı."; closes = charge = true; tell = { units: [], people: [order.createdBy], title: `Cevap hazır: ${order.serviceName}`, path: filePath(visit.reference, "sonuclar") }; }
     if (name === "perform") { set.status = "yapildi"; set.report = text; set.performedAt = now; set.performedBy = actor.email; hop = "İşlem yapıldı."; closes = charge = true; tell = { units: [], people: [order.createdBy], title: `İşlem yapıldı: ${order.serviceName}`, path: filePath(visit.reference, "islemler") }; }
     if (name === "decline" || name === "cancel") {
-      set.status = "iptal"; set.reason = reason; closes = cancelled = true; hop = `${name === "cancel" ? "İstem iptal edildi" : "Birim geri çevirdi"}: ${reason}`;
+      set.status = "iptal"; set.reason = reason; closes = cancelled = true; hop = name === "cancel" ? "İstem iptal edildi." : "Birim geri çevirdi.";
       tell = name === "cancel" ? { units: [order.unitCode], people: [order.receivedBy], title: `İstem iptal edildi: ${order.serviceName}`, path: ORDER_PATHS[order.kind as OrderKind] } : { units: [], people: [order.createdBy], title: `Birim geri çevirdi: ${order.serviceName}`, path: filePath(visit.reference, "istemler") };
     }
     if (closes) { set.closedAt = now; chainSet.closedAt = now; chainSet.status = cancelled ? "reddedildi" : "tamamlandi"; }
@@ -210,11 +218,17 @@ export async function advanceOrder(db: Db, actor: RequestActor, reference: strin
       ...requireRow(db, sql`SELECT 1 FROM visit_orders WHERE reference=${order.reference} AND version=${order.version} AND status=${order.status}`),
       db.update(visitOrders).set({ ...set, updatedAt: now, version: order.version + 1 }).where(eq(visitOrders.reference, order.reference)),
     );
-    if (rows.length) w.statements.push(...rows.map((r, i) => db.insert(orderResults).values({ institution: order.institution, orderReference: order.reference, revision: order.version, position: i, parameter: r.name, value: r.value, unitLabel: r.unit, refLow: r.low, refHigh: r.high, enteredBy: actor.email, enteredAt: now })));
+    if (name === "result" || name === "report") {
+      const revision = (current?.revision ?? 0) + 1;
+      w.statements.push(db.insert(orderRevisions).values({ institution: order.institution, orderReference: reference, revision, report: name === "report" ? text : null, enteredBy: actor.email, enteredAt: now }));
+      w.statements.push(...rows.map((r, i) => db.insert(orderResults).values({ institution: order.institution, orderReference: reference, revision, position: i, parameter: r.name, value: r.value, unitLabel: r.unit, refLow: r.low, refHigh: r.high, enteredBy: actor.email, enteredAt: now })));
+    }
+    if (name === "approve" && current) w.statements.push(db.update(orderRevisions).set({ approvedBy: actor.email, approvedAt: now }).where(eq(orderRevisions.id, current.id)));
+    if (reason) w.statements.push(db.insert(orderEvents).values({ institution: order.institution, orderReference: reference, revision: ["return", "correct"].includes(name) ? current?.revision ?? null : null, step: name, reason, actor: actor.email, at: now }));
     change(db, actor, w, step, now, chainSet, { action: closes ? (cancelled ? "reddedildi" : "tamamlandi") : name === "receive" || name === "take" || name === "shoot" ? "kabul_edildi" : "ilerledi", reason: hop, receivedBy: chainSet.currentOwner ?? null, decision: cancelled ? "cancelled" : null }, `order.${name}`, `order:${order.reference}`);
     if (charge) w.statements.push(...await chargeStatement(db, actor, order, now));
     if (visit.status === "acik" && (closes || chainSet.status === "islemde")) await openExitIfReady(db, actor, w, await settingsMap(db), visit, steps, [step.chain.reference], 0, now);
-    if (tell) w.statements.push(...await notice(db, actor, tell.units, tell.people, visit, tell.title, `${visit.patientCode} · ${order.serviceName}`, `order:${order.reference}:${order.version}`, now, tell.path));
+    if (tell) w.statements.push(...await notice(db, actor, tell.units, tell.people, visit, tell.title, `${visit.patientCode} · ${tell.units.length ? STEP_LABELS[order.kind as OrderKind] : order.serviceName}`, `order:${order.reference}:${order.version}`, now, tell.path));
     await commitAllWithAudit(db, w.statements, w.audits);
     return { reference: order.reference, status: set.status, barcode: set.barcode ?? null };
   });
@@ -225,7 +239,9 @@ function resultRows(input: unknown): ResultRow[] {
   return input.map((raw) => {
     const r = raw as Record<string, unknown>, low = numberOf(r?.low, "Alt sınır"), high = numberOf(r?.high, "Üst sınır");
     if (low !== null && high !== null && low > high) fail(422, "Alt sınır üst sınırdan büyük olamaz.", "INVALID_RANGE");
-    return { name: clinicalText(r?.name, "Parametre", 1, 80), value: clinicalText(String(r?.value ?? ""), "Değer", 1, 200), unit: r?.unit ? cleanText(r.unit, "Birim", 1, 24) : null, low, high };
+    const name = clinicalText(r?.name, "Parametre", 1, 80), read = readResult(clinicalText(String(r?.value ?? ""), "Değer", 1, 200));
+    if (read.kind === "ambiguous") return fail(422, `${name} sonucu iki türlü okunabilir: ${askNumber(read.options)} Hangisiyse öyle yazın.`, "NUMBER_AMBIGUOUS");
+    return { name, value: read.text, unit: r?.unit ? cleanText(r.unit, "Birim", 1, 24) : null, low, high };
   });
 }
 
@@ -285,7 +301,7 @@ export async function addRecord(db: Db, actor: RequestActor, reference: string, 
     w.statements.push(db.insert(visitRecords).values({ institution: institutionOf(actor), visitReference: reference, kind, body, replacesId: replaces, author: actor.email, unitCode: visit.careUnit, createdAt: now }));
     if (kind === "muayene" && !replaces) {
       const [fee] = await db.select().from(serviceCatalog).where(and(eq(serviceCatalog.institution, institutionOf(actor)), eq(serviceCatalog.kind, "muayene"), eq(serviceCatalog.active, true), sql`(unit_code IS NULL OR unit_code=${visit.careUnit})`)).orderBy(sql`unit_code IS NULL`).limit(1);
-      if (fee) w.statements.push(raw("INSERT INTO visit_charges(institution,visit_reference,service_code,service_name,qty,price_minor,created_by,created_at) SELECT ?1,?2,?3,?4,1,?5,?6,?7 WHERE NOT EXISTS (SELECT 1 FROM visit_charges WHERE visit_reference=?2 AND service_code=?3)", institutionOf(actor), reference, fee.code, fee.name, fee.priceMinor ?? 0, actor.email, now.getTime()));
+      if (fee) w.statements.push(raw("INSERT INTO visit_charges(institution,visit_reference,service_code,service_name,qty,price_minor,created_by,created_at,priced) SELECT ?1,?2,?3,?4,1,?5,?6,?7,?8 WHERE NOT EXISTS (SELECT 1 FROM visit_charges WHERE visit_reference=?2 AND service_code=?3)", institutionOf(actor), reference, fee.code, fee.name, fee.priceMinor ?? 0, actor.email, now.getTime(), fee.priceMinor === null ? 0 : 1));
     }
     w.audits.push({ actor: actor.email, action: `record.${kind}`, resource: reference, detail: replaces ? `düzeltme:${replaces}` : `uzunluk:${body.length}` });
     await commitAllWithAudit(db, w.statements, w.audits);
@@ -297,14 +313,14 @@ export async function addRecord(db: Db, actor: RequestActor, reference: string, 
 async function chargeStatement(db: Db, actor: RequestActor, order: Pick<Order, "reference" | "visitReference" | "serviceCode" | "serviceName">, now: Date): Promise<Statement[]> {
   const [service] = await db.select({ price: serviceCatalog.priceMinor }).from(serviceCatalog).where(and(eq(serviceCatalog.institution, institutionOf(actor)), eq(serviceCatalog.code, order.serviceCode))).limit(1);
   // Dizi döner: ifade tek başına beklenirse (await) işlemden önce çalışırdı.
-  return [db.insert(visitCharges).values({ institution: institutionOf(actor), visitReference: order.visitReference, serviceCode: order.serviceCode, serviceName: order.serviceName, orderReference: order.reference, qty: 1, priceMinor: service?.price ?? 0, createdBy: actor.email, createdAt: now }).onConflictDoNothing()];
+  return [db.insert(visitCharges).values({ institution: institutionOf(actor), visitReference: order.visitReference, serviceCode: order.serviceCode, serviceName: order.serviceName, orderReference: order.reference, qty: 1, priceMinor: service?.price ?? 0, priced: typeof service?.price === "number", createdBy: actor.email, createdAt: now }).onConflictDoNothing()];
 }
 const BALANCE = (reference: string) => sql`(SELECT COALESCE(SUM(qty*price_minor),0) FROM visit_charges WHERE visit_reference=${reference} AND status='gecerli')-(SELECT COALESCE(SUM(amount_minor),0) FROM visit_payments WHERE visit_reference=${reference} AND status='gecerli')`;
-async function cashVisit(db: Db, actor: RequestActor, reference: string) {
+async function cashVisit(db: Db, actor: RequestActor, reference: string, refund = false) {
   await flowWriteScope(db, actor);
   if (!own(actor, "VZN")) fail(403, "Hizmet kalemi ve tahsilatı vezne birimi işler.", "CASHIER_REQUIRED");
   const { visit } = await loadVisit(db, reference);
-  if (visit.status === "iptal") fail(409, "İptal edilen ziyarete işlem yapılmaz.", "VISIT_CLOSED");
+  if (visit.status === "iptal" && !refund) fail(409, "İptal edilen ziyarete işlem yapılmaz.", "VISIT_CLOSED");
   return visit;
 }
 export async function addCharge(db: Db, actor: RequestActor, reference: string, input: Record<string, unknown>) {
@@ -313,7 +329,7 @@ export async function addCharge(db: Db, actor: RequestActor, reference: string, 
   if (!service) return fail(422, "Hizmeti katalogdan seçin.", "SERVICE_NOT_FOUND");
   if (service.priceMinor === null) fail(422, "Bu hizmetin fiyatı katalogda tanımlı değil.", "PRICE_MISSING");
   if (!Number.isInteger(qty) || qty < 1 || qty > 999) fail(422, "Adet 1 ile 999 arasında olmalı.", "INVALID_QTY");
-  await commitAllWithAudit(db, [db.insert(visitCharges).values({ institution: institutionOf(actor), visitReference: reference, serviceCode: service.code, serviceName: service.name, qty, priceMinor: service.priceMinor!, createdBy: actor.email, createdAt: new Date() })], [{ actor: actor.email, action: "charge.add", resource: reference, detail: `service:${service.code}; qty:${qty}` }]);
+  await atomically(async () => { await cashVisit(db, actor, reference); await commitAllWithAudit(db, [...requireRow(db, sql`SELECT 1 FROM patient_visits WHERE reference=${reference} AND status<>'iptal'`), db.insert(visitCharges).values({ institution: institutionOf(actor), visitReference: reference, serviceCode: service.code, serviceName: service.name, qty, priceMinor: service.priceMinor!, createdBy: actor.email, createdAt: new Date() })], [{ actor: actor.email, action: "charge.add", resource: reference, detail: `service:${service.code}; qty:${qty}` }]); });
   return { reference };
 }
 export async function voidCharge(db: Db, actor: RequestActor, reference: string, input: Record<string, unknown>) {
@@ -335,14 +351,15 @@ export async function takePayment(db: Db, actor: RequestActor, reference: string
   if (!value) fail(422, "Tutar sıfırdan büyük olmalı.", "INVALID_AMOUNT");
   if (!Object.hasOwn(PAYMENT_METHODS, method)) fail(422, "Ödeme şeklini seçin.", "METHOD_REQUIRED");
   return atomically(async () => {
+    await cashVisit(db, actor, reference);
     const [bal] = await db.all<{ b: number }>(sql`SELECT ${BALANCE(reference)} b`), now = new Date(), receiptNo = ref("MKB", now);
     if (Number(bal.b) < value) fail(409, "Tutar kalan bakiyeden büyük olamaz.", "OVERPAYMENT");
-    await commitAllWithAudit(db, [...requireRow(db, sql`SELECT 1 WHERE (${BALANCE(reference)})>=${value}`), db.insert(visitPayments).values({ institution: institutionOf(actor), visitReference: reference, receiptNo, amountMinor: value, method, createdBy: actor.email, createdAt: now })], [{ actor: actor.email, action: "payment.take", resource: reference, detail: `makbuz:${receiptNo}; kurus:${value}; ${method}` }]);
+    await commitAllWithAudit(db, [...requireRow(db, sql`SELECT 1 FROM patient_visits WHERE reference=${reference} AND status<>'iptal'`), ...requireRow(db, sql`SELECT 1 WHERE (${BALANCE(reference)})>=${value}`), db.insert(visitPayments).values({ institution: institutionOf(actor), visitReference: reference, receiptNo, amountMinor: value, method, createdBy: actor.email, createdAt: now })], [{ actor: actor.email, action: "payment.take", resource: reference, detail: `makbuz:${receiptNo}; kurus:${value}; ${method}` }]);
     return { reference, receiptNo };
   });
 }
 export async function cancelPayment(db: Db, actor: RequestActor, reference: string, input: Record<string, unknown>) {
-  await cashVisit(db, actor, reference);
+  await cashVisit(db, actor, reference, true); // iptal ziyarette de iade yapılabilir
   const id = Number(input.id), reason = clinicalText(input.reason, "Gerekçe", 5, 300);
   if (actor.role !== "unit_manager") fail(403, "Tahsilat iptalini vezne sorumlusu yapar.", "MANAGER_REQUIRED");
   return atomically(async () => {
@@ -356,13 +373,16 @@ export async function cancelPayment(db: Db, actor: RequestActor, reference: stri
 }
 
 // ---- Hizmet kataloğu ---------------------------------------------------------------------------------------------
-export const SERVICE_KINDS = { muayene: "Muayene", lab: "Laboratuvar", goruntuleme: "Görüntüleme", islem: "İşlem / müdahale", diger: "Diğer hizmet" } as const;
+export const SERVICE_KINDS = { muayene: "Muayene", lab: "Laboratuvar", goruntuleme: "Görüntüleme", konsultasyon: "Konsültasyon", islem: "İşlem / müdahale", diger: "Diğer hizmet" } as const;
 const paramsOf = (s: Pick<Service, "parameters">): Param[] => { try { return JSON.parse(s.parameters) as Param[]; } catch { return []; } };
 const canEditService = (a: RequestActor, unit: string | null) => admin(a) || (!!unit && a.role === "unit_manager" && own(a, unit));
 export async function saveService(db: Db, actor: RequestActor, input: Record<string, unknown>) {
   await flowWriteScope(db, actor);
-  const code = String(input.code ?? "").trim().toUpperCase(), kind = String(input.kind ?? ""), unit = input.unitCode ? String(input.unitCode).toUpperCase() : null;
-  if (!/^[A-Z0-9ÇĞİÖŞÜ][A-Z0-9ÇĞİÖŞÜ._-]{1,23}$/.test(code) || code.startsWith("KONS-")) fail(422, "Kod 2–24 karakter; harf, rakam, nokta ve tire.", "INVALID_CODE");
+  const kind = String(input.kind ?? ""), unit = input.unitCode ? String(input.unitCode).toUpperCase() : null, consult = kind === "konsultasyon";
+  if (consult && (!unit || !inGroup(unit, "klinik"))) fail(422, "Konsültasyonu veren branşı seçin.", "UNIT_REQUIRED");
+  // Konsültasyon istemi branşla açılır; fiyat bu koddan bulunur, bu yüzden kod elle yazılmaz.
+  const code = consult ? `KONS-${unit}` : String(input.code ?? "").trim().toUpperCase();
+  if (!/^[A-Z0-9ÇĞİÖŞÜ][A-Z0-9ÇĞİÖŞÜ._-]{1,23}$/.test(code) || (!consult && code.startsWith("KONS-"))) fail(422, "Kod 2–24 karakter; harf, rakam, nokta ve tire.", "INVALID_CODE");
   if (!Object.hasOwn(SERVICE_KINDS, kind)) fail(422, "Hizmet türünü seçin.", "INVALID_KIND");
   if (kind === "lab" || kind === "goruntuleme" ? !unit || !inGroup(unit, "tani") : unit && !HOSPITAL_UNITS.some((u) => u.code === unit)) fail(422, "Bu türe uygun birimi seçin.", "UNIT_REQUIRED");
   if (!canEditService(actor, unit)) fail(403, "Kataloğu operasyon yöneticisi veya hizmeti veren birimin sorumlusu düzenler.", "MANAGER_REQUIRED");
@@ -379,6 +399,7 @@ export async function saveService(db: Db, actor: RequestActor, input: Record<str
   return atomically(async () => {
     const [old] = await db.select().from(serviceCatalog).where(and(eq(serviceCatalog.institution, institutionOf(actor)), eq(serviceCatalog.code, code))).limit(1);
     if (old && !canEditService(actor, old.unitCode)) fail(403, "Bu hizmet başka birimin.", "MANAGER_REQUIRED");
+    if (old && old.kind !== kind && (consult || old.kind === "konsultasyon")) fail(409, "Bu kod konsültasyona ayrılmıştır.", "CATALOG_CONFLICT");
     if (old && Number(input.version) !== old.version) fail(409, "Bu hizmet kodu var veya başka biri tarafından değiştirildi; yenileyip tekrar deneyin.", "CATALOG_CONFLICT");
     const statements: Statement[] = old
       ? [...requireRow(db, sql`SELECT 1 FROM service_catalog WHERE id=${old.id} AND version=${old.version}`), db.update(serviceCatalog).set({ ...value, version: old.version + 1 }).where(eq(serviceCatalog.id, old.id))]
@@ -400,17 +421,23 @@ async function labeler(db: Db) {
   };
 }
 type Label = Awaited<ReturnType<typeof labeler>>;
-function orderView(actor: RequestActor, o: Order, v: Visit, label: Label, results: (typeof orderResults.$inferSelect)[], services: Map<string, Service>, content: boolean, now: number) {
-  const final = ORDER_FINAL.includes(o.status), inUnit = own(actor, o.unitCode) || trainingAdmin(actor), ready = ["onaylandi", "cevaplandi", "yapildi"].includes(o.status);
+type Extra = { results: (typeof orderResults.$inferSelect)[]; revisions: (typeof orderRevisions.$inferSelect)[]; events: (typeof orderEvents.$inferSelect)[] };
+function orderView(actor: RequestActor, o: Order, v: Visit, label: Label, extra: Extra, services: Map<string, Service>, content: boolean, now: number) {
+  const final = ORDER_FINAL.includes(o.status), unit = own(actor, o.unitCode) || trainingAdmin(actor), clinicalUnit = (own(actor, o.unitCode) && clinicalRole(actor)) || trainingAdmin(actor), inUnit = o.kind === "konsultasyon" || o.kind === "islem" ? clinicalUnit : unit, named = seesName(actor, o) || content, ready = ["onaylandi", "cevaplandi", "yapildi"].includes(o.status);
   const shown = (content && ready) || inUnit, due = o.dueAt ? ms(o.dueAt) : null, end = o.closedAt ? ms(o.closedAt) : now, writer = !["privacy_officer", "security_officer"].includes(actor.role);
-  const service = services.get(o.serviceCode), mine = results.filter((r) => r.orderReference === o.reference), last = Math.max(0, ...mine.map((r) => r.revision));
+  const service = services.get(o.serviceCode), mine = extra.results.filter((r) => r.orderReference === o.reference), last = Math.max(0, ...mine.map((r) => r.revision)), events = extra.events.filter((e) => e.orderReference === o.reference);
+  const rowsOf = (revision: number) => mine.filter((r) => r.revision === revision).sort((a, b) => a.position - b.position).map((r) => ({ name: r.parameter, value: r.value, unit: r.unitLabel, low: r.refLow, high: r.refHigh, side: rangeSide(r.value, r.refLow, r.refHigh) }));
+  const all = extra.revisions.filter((r) => r.orderReference === o.reference).sort((a, b) => a.revision - b.revision), approved = all.some((r) => r.approvedAt), correcting = approved && !final;
+  // Tedavi ekibi yalnız onaylanmış sürümleri, istemi yürüten birim bütün sürümleri görür. Geçerli sürüm ayrıca listelenmez.
+  const latest = all.at(-1), current = shown && (ready || REPORTED.includes(o.status));
+  const previous = all.filter((r) => (inUnit || (content && r.approvedAt)) && !(current && r === latest)).map((r) => { const why = events.filter((e) => e.revision === r.revision).at(-1); return { revision: r.revision, results: rowsOf(r.revision), report: r.report, by: label(r.enteredBy), at: ms(r.enteredAt), approvedBy: label(r.approvedBy), approvedAt: r.approvedAt ? ms(r.approvedAt) : null, reason: why?.reason ?? null, reasonBy: label(why?.actor) }; });
   return {
-    reference: o.reference, visit: v.reference, patientCode: v.patientCode, kind: o.kind as OrderKind, code: o.serviceCode, name: o.serviceName, unitCode: o.unitCode, unit: unitLabelOf(o.unitCode), requestedUnit: unitLabelOf(o.requestedUnit), priority: o.priority, note: content || inUnit ? o.note : null,
-    status: o.status, statusText: ORDER_STATUS[o.status] ?? o.status, final, ready, specimen: service?.specimen ?? null, barcode: o.barcode, scheduledAt: o.scheduledAt ? ms(o.scheduledAt) : null,
+    reference: o.reference, visit: v.reference, patientCode: v.patientCode, kind: o.kind as OrderKind, code: named ? o.serviceCode : "", name: named ? o.serviceName : STEP_LABELS[o.kind as OrderKind], unitCode: o.unitCode, unit: unitLabelOf(o.unitCode), requestedUnit: unitLabelOf(o.requestedUnit), priority: o.priority, note: content || clinicalUnit ? o.note : null,
+    status: o.status, statusText: ORDER_STATUS[o.status] ?? o.status, final, ready, specimen: named ? service?.specimen ?? null : null, barcode: named ? o.barcode : null, scheduledAt: o.scheduledAt ? ms(o.scheduledAt) : null,
     createdAt: ms(o.createdAt), createdBy: label(o.createdBy), collectedAt: o.collectedAt ? ms(o.collectedAt) : null, receivedAt: o.receivedAt ? ms(o.receivedAt) : null, performedAt: o.performedAt ? ms(o.performedAt) : null, performedBy: label(o.performedBy), resultedAt: o.resultedAt ? ms(o.resultedAt) : null, resultedBy: label(o.resultedBy),
-    approvedAt: o.approvedAt ? ms(o.approvedAt) : null, approvedBy: label(o.approvedBy), closedAt: o.closedAt ? ms(o.closedAt) : null, reason: o.reason, dueAt: due, late: !!due && end > due && o.status !== "iptal", minutes: Math.max(0, Math.floor((end - ms(o.createdAt)) / 60_000)), seen: !!o.seenAt,
-    report: shown ? o.report : null, hidden: ready && !shown,
-    results: shown ? mine.filter((r) => r.revision === last).sort((a, b) => a.position - b.position).map((r) => ({ name: r.parameter, value: r.value, unit: r.unitLabel, low: r.refLow, high: r.refHigh, side: rangeSide(r.value, r.refLow, r.refHigh) })) : [],
+    approvedAt: o.approvedAt ? ms(o.approvedAt) : null, approvedBy: label(o.approvedBy), closedAt: o.closedAt ? ms(o.closedAt) : null, reason: content || inUnit ? o.reason : null, revision: latest?.revision ?? null, correcting, corrected: ready && all.filter((r) => r.approvedAt).length > 1, previous, dueAt: due, late: !!due && end > due && o.status !== "iptal", minutes: Math.max(0, Math.floor((end - ms(o.createdAt)) / 60_000)), seen: !!o.seenAt,
+    report: current ? o.report : null, hidden: ready && !shown,
+    results: current ? rowsOf(latest?.revision ?? last) : [],
     template: own(actor, o.unitCode) && service ? paramsOf(service) : [],
     actions: writer ? Object.entries(RULES).filter(([, rule]) => allowed(rule, actor, o, v)).map(([step, rule]) => ({ step, label: rule.label })) : [],
     canSee: writer && ready && !o.seenAt && actor.role === "clinician" && careTeam(actor, v),
@@ -418,7 +445,10 @@ function orderView(actor: RequestActor, o: Order, v: Visit, label: Label, result
 }
 export type OrderView = ReturnType<typeof orderView>;
 async function catalogMap(db: Db, actor: RequestActor) { return new Map((await db.select().from(serviceCatalog).where(eq(serviceCatalog.institution, institutionOf(actor)))).map((s) => [s.code, s])); }
-const resultsOf = (db: Db, references: string[]) => db.select().from(orderResults).where(sql`${orderResults.orderReference} IN ${list(references)}`);
+async function extraOf(db: Db, references: string[]): Promise<Extra> {
+  const refs = list(references), [results, revisions, events] = await Promise.all([db.select().from(orderResults).where(sql`order_reference IN ${refs}`), db.select().from(orderRevisions).where(sql`order_reference IN ${refs}`), db.select().from(orderEvents).where(sql`order_reference IN ${refs}`).orderBy(orderEvents.id)]);
+  return { results, revisions, events };
+}
 
 async function visitRows(db: Db, actor: RequestActor, where: SQL, limit = 300) {
   const { patientVisits } = await import("../db/schema");
@@ -452,7 +482,7 @@ export async function hospitalToday(db: Db, actor: RequestActor, query = "") {
   const openRows = rows.filter((r) => !["taburcu", "iptal", "gelmedi"].includes(r.state));
   const units = [...new Set(openRows.map((r) => r.unitCode))].map((code) => { const u = openRows.filter((r) => r.unitCode === code), waits = u.filter((r) => r.state === "bekleyen").map((r) => r.waitMinutes ?? 0); return { code, name: unitLabelOf(code), waiting: waits.length, active: u.length - waits.length, longest: waits.length ? Math.max(...waits) : null }; }).sort((a, b) => b.waiting + b.active - a.waiting - a.active);
   const lateOrders = orders.filter((o) => !ORDER_FINAL.includes(o.status) && o.dueAt && ms(o.dueAt) < now).sort((a, b) => ms(a.dueAt!) - ms(b.dueAt!)).slice(0, 12)
-    .map((o) => ({ reference: o.reference, visit: o.visitReference, patientCode: visits.find((v) => v.reference === o.visitReference)?.patientCode ?? "", name: o.serviceName, unit: unitLabelOf(o.unitCode), status: ORDER_STATUS[o.status], lateMinutes: Math.floor((now - ms(o.dueAt!)) / 60_000) }));
+    .map((o) => ({ reference: o.reference, visit: o.visitReference, patientCode: visits.find((v) => v.reference === o.visitReference)?.patientCode ?? "", name: seesName(actor, o) || ["clinician", "unit_manager"].includes(actor.role) && own(actor, visits.find((v) => v.reference === o.visitReference)?.careUnit ?? "") ? o.serviceName : STEP_LABELS[o.kind as OrderKind], unit: unitLabelOf(o.unitCode), status: ORDER_STATUS[o.status], lateMinutes: Math.floor((now - ms(o.dueAt!)) / 60_000) }));
   const readable = rows.map((r) => r.waitMinutes).filter((n, i): n is number => n !== null && rows[i].openedAt >= start && rows[i].state !== "bekleyen" && !["iptal", "gelmedi"].includes(rows[i].state));
   return {
     now, day: localDay(new Date(now)), query: q, training: demoWritesAllowed(), rows, hours, units, lateOrders, noTarget: orders.filter((o) => !ORDER_FINAL.includes(o.status) && !o.dueAt).length,
@@ -469,7 +499,7 @@ export async function worklist(db: Db, actor: RequestActor, kinds: OrderKind[], 
   const scope = all ? sql`1=1` : sql`(unit_code IN ${units} OR requested_unit IN ${units}${nmk ? sql` OR kind='lab'` : sql``})`;
   const rows = await db.select().from(visitOrders).where(and(eq(visitOrders.institution, institutionOf(actor)), sql`kind IN ${list(kinds)}`, scope, done ? sql`status IN ${list(ORDER_FINAL)} AND closed_at>=${now - 7 * 86_400_000}` : sql`status NOT IN ${list(ORDER_FINAL)}`)).orderBy(done ? desc(visitOrders.closedAt) : visitOrders.createdAt).limit(300);
   const { patientVisits } = await import("../db/schema");
-  const [visits, results, services, label] = await Promise.all([db.select().from(patientVisits).where(sql`reference IN ${list([...new Set(rows.map((r) => r.visitReference))])}`), resultsOf(db, rows.map((r) => r.reference)), catalogMap(db, actor), labeler(db)]);
+  const [visits, results, services, label] = await Promise.all([db.select().from(patientVisits).where(sql`reference IN ${list([...new Set(rows.map((r) => r.visitReference))])}`), extraOf(db, rows.map((r) => r.reference)), catalogMap(db, actor), labeler(db)]);
   const byRef = new Map(visits.map((v) => [v.reference, v]));
   const items = rows.map((o) => { const v = byRef.get(o.visitReference)!; return orderView(actor, o, v, label, results, services, careTeam(actor, v), now); })
     // Hekimin "Acil" girdisi önce, sonra istem zamanı. Sistem sıralama ölçütü üretmez.
@@ -487,17 +517,17 @@ export async function patientFile(db: Db, actor: RequestActor, reference: string
     db.select().from(visitCharges).where(eq(visitCharges.visitReference, reference)).orderBy(visitCharges.id), db.select().from(visitPayments).where(eq(visitPayments.visitReference, reference)).orderBy(visitPayments.id), catalogMap(db, actor), labeler(db)]);
   const content = readsContent(actor, visit, orders), team = careTeam(actor, visit) || trainingAdmin(actor), money = cashier(actor) || own(actor, "KBL") || own(actor, "TBR") || team;
   if (content) await recordRead(actor, `visit-file:${reference}`);
-  const shown = team || content || canIntake(actor) || actor.canSeeAllUnits ? orders : orders.filter((o) => own(actor, o.unitCode) || own(actor, o.requestedUnit) || (o.kind === "lab" && actor.unitCodes.some((u) => SAMPLE_UNITS.includes(u))));
-  const results = await resultsOf(db, shown.map((o) => o.reference)), replaced = new Set(records.map((r) => r.replacesId).filter(Boolean));
+  const shown = team || content ? orders : orders.filter((o) => seesName(actor, o));
+  const results = await extraOf(db, shown.map((o) => o.reference)), replaced = new Set(records.map((r) => r.replacesId).filter(Boolean));
   const { steps } = await loadVisit(db, reference), write = careClinician(actor, visit) && visit.status === "acik" && (!!visit.bedId || !["acik", "reddedildi"].includes(latest(steps, "poliklinik")?.chain.status ?? ""));
   const valid = charges.filter((c) => c.status === "gecerli"), paid = payments.filter((p) => p.status === "gecerli"), sum = (xs: number[]) => xs.reduce((n, x) => n + x, 0), total = sum(valid.map((c) => c.qty * c.priceMinor)), got = sum(paid.map((p) => p.amountMinor));
   const history = content ? await visitRows(db, actor, sql`patient_visits.patient_code=${visit.patientCode} AND patient_visits.reference<>${reference}`, 10) : [];
   return {
     reference, patientCode: visit.patientCode, content, now, called: visit.calledAt ? { at: ms(visit.calledAt), room: visit.calledRoom } : null,
-    orders: shown.map((o) => orderView(actor, o, visit, label, results, services, content, now)),
+    hiddenOrders: { total: orders.length - shown.length, open: orders.filter((o) => !shown.includes(o) && !ORDER_FINAL.includes(o.status)).length }, orders: shown.map((o) => orderView(actor, o, visit, label, results, services, content, now)),
     records: content ? records.map((r) => ({ id: r.id, kind: r.kind as RecordKind, body: r.body, author: label(r.author), unit: unitLabelOf(r.unitCode), at: ms(r.createdAt), replaces: r.replacesId, replaced: replaced.has(r.id), canEdit: r.author === actor.email && !replaced.has(r.id) && (write || (r.kind === "epikriz" && visit.status !== "iptal")) })) : [],
     history: history.map((v) => ({ reference: v.reference, branch: unitLabelOf(v.branchUnit), at: ms(v.openedAt), status: v.status })),
-    billing: money ? { total, paid: got, balance: total - got, charges: charges.map((c) => ({ id: c.id, code: c.serviceCode, name: c.serviceName, qty: c.qty, price: c.priceMinor, total: c.qty * c.priceMinor, status: c.status, reason: c.reason, at: ms(c.createdAt) })), payments: payments.map((p) => ({ id: p.id, receiptNo: p.receiptNo, amount: p.amountMinor, method: PAYMENT_METHODS[p.method as keyof typeof PAYMENT_METHODS] ?? p.method, status: p.status, reason: p.reason, by: label(p.createdBy), at: ms(p.createdAt), canCancel: p.status === "gecerli" && own(actor, "VZN") && actor.role === "unit_manager" && p.createdBy !== actor.email })) } : null,
+    billing: money ? { total, paid: got, balance: visit.status === "iptal" ? -got : total - got, items: valid.length, named: own(actor, "VZN") || team, charges: (own(actor, "VZN") || team ? charges : []).map((c) => ({ id: c.id, code: c.serviceCode, name: c.serviceName, qty: c.qty, price: c.priceMinor, priced: c.priced, total: c.qty * c.priceMinor, status: c.status, reason: c.reason, at: ms(c.createdAt) })), payments: payments.map((p) => ({ id: p.id, receiptNo: p.receiptNo, amount: p.amountMinor, method: PAYMENT_METHODS[p.method as keyof typeof PAYMENT_METHODS] ?? p.method, status: p.status, reason: p.reason, by: label(p.createdBy), at: ms(p.createdAt), canCancel: p.status === "gecerli" && own(actor, "VZN") && actor.role === "unit_manager" && p.createdBy !== actor.email })) } : null,
     can: { order: write && !visit.dischargeDecidedAt, record: write, follow: careTeam(actor, visit) && visit.status === "acik", epikriz: careClinician(actor, visit) && (write || visit.status === "kapali"), cash: own(actor, "VZN") && visit.status !== "iptal" },
     services: write || own(actor, "VZN") ? [...services.values()].filter((s) => s.active).map((s) => ({ code: s.code, name: s.name, kind: s.kind, unit: s.unitCode ? unitLabelOf(s.unitCode) : null, specimen: s.specimen, price: own(actor, "VZN") ? s.priceMinor : null })).sort((a, b) => a.name.localeCompare(b.name, "tr")) : [],
     consultUnits: write ? clinicalUnits().filter((u) => u.code !== visit.careUnit) : [],
@@ -510,11 +540,11 @@ export async function cashDesk(db: Db, actor: RequestActor, query = "") {
   if (!cashier(actor)) fail(403, "Bu ekran vezne birimine açıktır.", "CASHIER_REQUIRED");
   const now = Date.now(), start = dayStart(now), q = query.trim().toUpperCase(), inst = institutionOf(actor);
   const rows = await db.all<{ reference: string; patient_code: string; branch_unit: string; status: string; opened_at: number; discharge_decided_at: number | null; total: number; paid: number; missing: number }>(sql`SELECT * FROM (SELECT v.reference,v.patient_code,v.branch_unit,v.status,v.opened_at,v.discharge_decided_at,
-      (SELECT COALESCE(SUM(qty*price_minor),0) FROM visit_charges c WHERE c.visit_reference=v.reference AND c.status='gecerli') total,(SELECT COUNT(*) FROM visit_charges c WHERE c.visit_reference=v.reference AND c.status='gecerli' AND c.price_minor=0) missing,
+      (SELECT COALESCE(SUM(qty*price_minor),0) FROM visit_charges c WHERE c.visit_reference=v.reference AND c.status='gecerli') total,(SELECT COUNT(*) FROM visit_charges c WHERE c.visit_reference=v.reference AND c.status='gecerli' AND c.priced=0) missing,
       (SELECT COALESCE(SUM(amount_minor),0) FROM visit_payments p WHERE p.visit_reference=v.reference AND p.status='gecerli') paid
-    FROM patient_visits v WHERE v.institution=${inst} AND v.status<>'iptal' AND EXISTS (SELECT 1 FROM visit_charges c WHERE c.visit_reference=v.reference AND c.institution=${inst})) WHERE ${q ? sql`(patient_code LIKE ${`%${q}%`} OR reference LIKE ${`%${q}%`})` : sql`(total>paid OR opened_at>=${start})`} ORDER BY (total>paid) DESC, discharge_decided_at IS NULL, opened_at DESC LIMIT 200`);
+    FROM patient_visits v WHERE v.institution=${inst} AND (CASE WHEN v.status='iptal' THEN EXISTS (SELECT 1 FROM visit_payments p WHERE p.visit_reference=v.reference AND p.status='gecerli') ELSE EXISTS (SELECT 1 FROM visit_charges c WHERE c.visit_reference=v.reference) END)) WHERE ${q ? sql`(patient_code LIKE ${`%${q}%`} OR reference LIKE ${`%${q}%`})` : sql`(total>paid OR status='iptal' OR opened_at>=${start})`} ORDER BY status='iptal' DESC,(total>paid) DESC, discharge_decided_at IS NULL, opened_at DESC LIMIT 200`);
   const taken = await db.all<{ method: string; n: number; sum: number }>(sql`SELECT method,COUNT(*) n,SUM(amount_minor) sum FROM visit_payments WHERE institution=${inst} AND status='gecerli' AND created_at>=${start} GROUP BY method`);
-  return { now, rows: rows.map((r) => ({ reference: r.reference, patientCode: r.patient_code, branch: unitLabelOf(r.branch_unit), open: r.status === "acik", leaving: !!r.discharge_decided_at && r.status === "acik", openedAt: r.opened_at, total: r.total, paid: r.paid, balance: r.total - r.paid, missing: r.missing })), today: taken.map((t) => ({ method: PAYMENT_METHODS[t.method as keyof typeof PAYMENT_METHODS] ?? t.method, count: t.n, sum: t.sum })), canCash: own(actor, "VZN") };
+  return { now, rows: rows.map((r) => ({ reference: r.reference, patientCode: r.patient_code, branch: unitLabelOf(r.branch_unit), open: r.status === "acik", leaving: !!r.discharge_decided_at && r.status === "acik", openedAt: r.opened_at, refund: r.status === "iptal" ? r.paid : 0, total: r.total, paid: r.paid, balance: r.status === "iptal" ? 0 : r.total - r.paid, missing: r.missing })), today: taken.map((t) => ({ method: PAYMENT_METHODS[t.method as keyof typeof PAYMENT_METHODS] ?? t.method, count: t.n, sum: t.sum })), canCash: own(actor, "VZN") };
 }
 export type CashDesk = Awaited<ReturnType<typeof cashDesk>>;
 
@@ -546,7 +576,7 @@ export async function clinicalStats(db: Db, actor: RequestActor, options: { from
       (SELECT MIN(h.created_at)-c.created_at FROM process_chains c JOIN process_chain_hops h ON h.chain_reference=c.reference AND h.action='kabul_edildi' WHERE c.visit_reference=v.reference AND c.step_kind='poliklinik') wait,
       (SELECT h.given_by FROM process_chains c JOIN process_chain_hops h ON h.chain_reference=c.reference AND h.action='kabul_edildi' WHERE c.visit_reference=v.reference AND c.step_kind='poliklinik' ORDER BY h.created_at LIMIT 1) who
     FROM patient_visits v WHERE ${visitScope} ORDER BY v.opened_at DESC LIMIT 20000`);
-  const orders = await db.all<{ kind: string; code: string; name: string; unit: string; status: string; created: number; received: number | null; performed: number | null; approved: number | null; closed: number | null; due: number | null }>(sql`SELECT o.kind,o.service_code code,o.service_name name,o.unit_code unit,o.status,o.created_at created,o.received_at received,o.performed_at performed,o.approved_at approved,o.closed_at closed,o.due_at due
+  const orders = await db.all<{ kind: string; code: string; name: string; unit: string; status: string; created: number; received: number | null; performed: number | null; approved: number | null; closed: number | null; due: number | null }>(sql`SELECT o.kind,o.service_code code,o.service_name name,o.unit_code unit,o.status,o.created_at created,o.received_at received,o.performed_at performed,o.approved_at approved,COALESCE((SELECT MIN(r.approved_at) FROM order_revisions r WHERE r.order_reference=o.reference),o.closed_at) closed,o.due_at due
     FROM visit_orders o JOIN patient_visits v ON v.reference=o.visit_reference WHERE o.institution=${institutionOf(actor)} AND ${visitScope}${all ? sql`` : sql` AND (o.unit_code IN ${mine} OR o.requested_unit IN ${mine})`}${unit ? sql` AND (o.unit_code=${unit} OR o.requested_unit=${unit})` : sql``} LIMIT 60000`);
   const label = await labeler(db), min = (x: number) => Math.round(x / 60_000), day = (t: number) => localDay(new Date(t));
   const stat = (values: number[]) => ({ n: values.length, p50: percentile(values, 0.5), p90: percentile(values, 0.9) });

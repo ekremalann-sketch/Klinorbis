@@ -61,6 +61,8 @@ for (const k of ['A', 'B']) {
   insert('service_catalog', k, { code: `HZM-${k}`, kind: 'lab', name: `${T} hizmet`, parameters: '[]', price_minor: 100 });
   insert('visit_orders', k, { reference: `IST-20260101-${k}00001`, visit_reference: `ZYR-20260101-${k}00001`, chain_reference: chain, kind: 'lab', service_code: `HZM-${k}`, service_name: `${T} hizmet`, unit_code: 'DHL', requested_unit: 'DHL', priority: 'Normal', status: 'istendi', created_by: agent, created_at: now - H });
   insert('order_results', k, { order_reference: `IST-20260101-${k}00001`, revision: 1, position: 0, parameter: `${T} parametre`, value: '1' });
+  insert('order_revisions', k, { order_reference: `IST-20260101-${k}00001`, revision: 1, report: `${T} rapor`, entered_by: agent });
+  insert('order_events', k, { order_reference: `IST-20260101-${k}00001`, step: 'refuse', reason: `${T} gerekçe`, actor: agent });
   insert('visit_records', k, { visit_reference: `ZYR-20260101-${k}00001`, kind: 'muayene', body: `${T} kayıt metni`, author: agent, unit_code: 'DHL' });
   insert('visit_charges', k, { visit_reference: `ZYR-20260101-${k}00001`, service_code: `HZM-${k}`, service_name: `${T} hizmet`, qty: 1, price_minor: 100 });
   insert('visit_payments', k, { visit_reference: `ZYR-20260101-${k}00001`, receipt_no: `MKB-${k}`, amount_minor: 50, method: 'nakit' });

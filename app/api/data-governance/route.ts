@@ -8,7 +8,7 @@ async function handle(request:Request,write:boolean){try{
  const actor=await requireActor(request);if(!["operations_manager","privacy_officer"].includes(actor.role))throw new SecurityError(403,"Veri yönetimi için kurum yöneticisi veya KVKK yetkilisi gerekli.","ROLE_REQUIRED");
  await enforceRateLimit(request,actor,"data-governance",30,60);
  const db=(globalThis as typeof globalThis & {__KLINORBIS_DB:PrivacyDatabase}).__KLINORBIS_DB;
- const resources=["call_sessions","tickets","appointments","patient_coordination","process_chains","service_requests","simops_jobs","simops_admissions","patient_visits","visit_orders","order_results","visit_records","visit_charges","visit_payments","stock_requests","sks_periodic_checks","medical_waste_logs","quality_documents","quality_incidents","emergency_codes","staff_notifications","ops_reminders"];
+ const resources=["call_sessions","tickets","appointments","patient_coordination","process_chains","service_requests","simops_jobs","simops_admissions","patient_visits","visit_orders","order_results","order_revisions","order_events","visit_records","visit_charges","visit_payments","stock_requests","sks_periodic_checks","medical_waste_logs","quality_documents","quality_incidents","emergency_codes","staff_notifications","ops_reminders"];
  if(write){const body=await request.json() as Record<string,unknown>;if(JSON.stringify(body).length>6000)throw new GovernanceError(413,"İstek çok büyük.");return Response.json(await governanceWrite(db,"institution",actor.email,body,resources));}
  const offset=Math.max(0,Math.min(100000,Number(new URL(request.url).searchParams.get("offset"))||0));
  const data=await governanceList(db,"institution",offset);await recordRead(actor,"data-governance:list");

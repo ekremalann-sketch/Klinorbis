@@ -6,6 +6,7 @@ import type { getDb } from "../db";
 import { isStateConflict } from "./audit";
 import { demoWritesAllowed } from "./automation-policy";
 import { unitLabelOf } from "./guided-intake";
+import { STEP_LABELS } from "./visit-steps";
 import { FLOW_TENANT, localDay, raw } from "./patient-visits";
 
 type Db = ReturnType<typeof getDb>;
@@ -44,8 +45,8 @@ function inserts(table: string, rows: Row[]) {
   return out;
 }
 
-type Tables = Record<"patient_visits" | "process_chains" | "process_chain_hops" | "visit_orders" | "order_results" | "visit_records" | "visit_charges" | "visit_payments", Row[]>;
-const empty = (): Tables => ({ patient_visits: [], process_chains: [], process_chain_hops: [], visit_orders: [], order_results: [], visit_records: [], visit_charges: [], visit_payments: [] });
+type Tables = Record<"patient_visits" | "process_chains" | "process_chain_hops" | "visit_orders" | "order_results" | "visit_records" | "visit_charges" | "visit_payments" | "order_revisions", Row[]>;
+const empty = (): Tables => ({ patient_visits: [], process_chains: [], process_chain_hops: [], visit_orders: [], order_results: [], visit_records: [], visit_charges: [], visit_payments: [], order_revisions: [] });
 
 function buildDay(day: string, now: number, options: { queue: Map<string, number>; codes: string[]; beds: { id: string; unit: string }[] }) {
   const rand = seeded(`klinorbis:${day}`), start = Date.parse(`${day}T00:00:00+03:00`), today = start + DAY > now, t = empty(), compact = day.replaceAll("-", "");
@@ -56,7 +57,7 @@ function buildDay(day: string, now: number, options: { queue: Map<string, number
   const id = (prefix: string) => `${prefix}-${compact}-E${(++serial).toString(36).toUpperCase().padStart(5, "0")}`;
   const chain = (visit: string, code: string, kind: string, title: string, unit: string, from: string, steps: { at: number; action: string; by: string; text: string; status: string; owner?: string | null }[], due: number | null, priority: string | null, caller: string) => {
     const reference = id("ZNC"), seen = steps.filter((s) => s.at <= now), last = seen.at(-1)!;
-    t.process_chains.push({ institution: FLOW_TENANT, reference, source_channel: "Uygulama", caller_ref: caller, request_type_code: kind, title: `${title} · ${code}`, location: title, intake_actor: steps[0].by, current_unit_code: unit, current_owner: seen.findLast((s) => s.owner !== undefined)?.owner ?? null, status: last.status, sla_due_at: due, created_at: steps[0].at, updated_at: last.at, closed_at: ["tamamlandi", "reddedildi"].includes(last.status) ? last.at : null, visit_reference: visit, step_kind: kind, priority });
+    t.process_chains.push({ institution: FLOW_TENANT, reference, source_channel: "Uygulama", caller_ref: caller, request_type_code: kind, title: `${title} · ${code}`, location: null, intake_actor: steps[0].by, current_unit_code: unit, current_owner: seen.findLast((s) => s.owner !== undefined)?.owner ?? null, status: last.status, sla_due_at: due, created_at: steps[0].at, updated_at: last.at, closed_at: ["tamamlandi", "reddedildi"].includes(last.status) ? last.at : null, visit_reference: visit, step_kind: kind, priority });
     seen.forEach((s, i) => t.process_chain_hops.push({ chain_reference: reference, hop_index: i, action: s.action, from_unit_code: i ? unit : from, to_unit_code: unit, given_by: s.by, received_by: s.owner ?? null, decision: s.status === "reddedildi" ? "cancelled" : null, reason: s.text, duration_sec: i ? Math.round((s.at - seen[i - 1].at) / 1000) : 0, created_at: s.at }));
     return reference;
   };
@@ -89,7 +90,7 @@ function buildDay(day: string, now: number, options: { queue: Map<string, number
     if (ordered <= now) for (const o of chosen) {
       const reference = id("IST"), urgent = rand() < 0.12 ? "Acil" : "Normal", tech = staff(o.unit, 1), expert = staff(o.unit, 2), slow = rand() < 0.12 ? 3 : 1;
       let c = ordered; const next = (a: number, b: number) => (c += Math.round(between(a, b) * M));
-      const base = { at: ordered, action: "yonlendirildi", by: doctor, text: `${o.name} istendi.`, status: "acik" };
+      const base = { at: ordered, action: "yonlendirildi", by: doctor, text: "İstem birime iletildi.", status: "acik" };
       const row: Row = { reference, institution: FLOW_TENANT, visit_reference: visit, chain_reference: "", kind: o.kind, service_code: o.code, service_name: o.name, unit_code: o.unit, requested_unit: unit, priority: urgent, note: o.kind === "konsultasyon" ? "Görüşünüz rica olunur (eğitim kaydı)." : null, status: "istendi", barcode: null, scheduled_at: null, collected_at: null, collected_by: null, received_at: null, received_by: null, performed_at: null, performed_by: null, resulted_at: null, resulted_by: null, approved_at: null, approved_by: null, closed_at: null, due_at: ordered + o.target * M, report: null, reason: null, seen_at: null, seen_by: null, created_by: doctor, created_at: ordered, updated_at: ordered, version: 1 };
       const steps: { at: number; action: string; by: string; text: string; status: string; owner?: string | null }[] = [base], did = (at: number, set: Row) => { if (at <= now) Object.assign(row, set, { updated_at: at, version: Number(row.version) + 1 }); return at <= now; };
       if (o.kind === "lab") {
@@ -113,7 +114,8 @@ function buildDay(day: string, now: number, options: { queue: Map<string, number
         if (did(done, { status: o.kind === "islem" ? "yapildi" : "cevaplandi", performed_at: done, performed_by: who, closed_at: done, report: o.kind === "islem" ? "İşlem uygulandı, komplikasyon kaydedilmedi (eğitim kaydı)." : "Hasta değerlendirildi; görüş ve öneriler konsültan hekim tarafından yazıldı (eğitim kaydı).", seen_at: done + 5 * M < now ? done + 5 * M : null, seen_by: done + 5 * M < now ? doctor : null })) total += charge(o.code, o.name, o.price, done, reference, who);
         steps.push({ at: done, action: "tamamlandi", by: who, text: o.kind === "islem" ? "İşlem yapıldı." : "Konsültasyon cevaplandı.", status: "tamamlandi", owner: who });
       }
-      row.chain_reference = chain(visit, code, o.kind, o.name, o.unit, unit, steps, Number(row.due_at), urgent, reference); t.visit_orders.push(row); finished = Math.max(finished, c);
+      if (row.resulted_at) t.order_revisions.push({ institution: FLOW_TENANT, order_reference: reference, revision: 1, report: row.report, entered_by: row.resulted_by, entered_at: row.resulted_at, approved_by: row.approved_by, approved_at: row.approved_at });
+      row.chain_reference = chain(visit, code, o.kind, STEP_LABELS[o.kind as keyof typeof STEP_LABELS], o.unit, unit, steps, Number(row.due_at), urgent, reference); t.visit_orders.push(row); finished = Math.max(finished, c);
     }
     const bed = today && taken < now && options.beds.length && index % 9 === 4 ? options.beds.shift()! : null, admitted = !today && rand() < 0.07;
     if (bed) Object.assign(v, { care_unit: bed.unit, bed_id: bed.id });
@@ -153,6 +155,7 @@ export async function seedClinicalTraining(db: Db, now = Date.now()) {
     ...LAB.map((l) => ({ code: l[0], kind: "lab", name: l[1], unit_code: "LAB", specimen: l[2], parameters: JSON.stringify(l[5].map((p) => ({ name: p[0], unit: p[1], low: p[2], high: p[3] }))), target_minutes: l[3], price_minor: l[4] })),
     ...IMG.map((g) => ({ code: g[0], kind: "goruntuleme", name: g[1], unit_code: g[2], specimen: null, parameters: "[]", target_minutes: g[3], price_minor: g[4] })),
     ...PROCEDURES.map((p) => ({ code: p[0], kind: "islem", name: p[1], unit_code: p[2], specimen: null, parameters: "[]", target_minutes: 45, price_minor: p[3] })),
+    ...BRANCHES.map((b) => ({ code: `KONS-${b[0]}`, kind: "konsultasyon", name: `${unitLabelOf(b[0])} konsültasyonu`, unit_code: b[0], specimen: null, parameters: "[]", target_minutes: 120, price_minor: 45000 })),
     { code: "YTK-GUN", kind: "diger", name: "Yatak ücreti (gün)", unit_code: null, specimen: null, parameters: "[]", target_minutes: null, price_minor: 180000 },
   ].map((r) => ({ institution: FLOW_TENANT, ...r, active: 1, updated_by: staff("KBL", 1), updated_at: now, version: 1 }));
   if (!(await db.all(sql`SELECT 1 FROM service_catalog WHERE institution=${FLOW_TENANT} LIMIT 1`)).length) await (globalThis as typeof globalThis & { __KLINORBIS_DB?: D1Database }).__KLINORBIS_DB!.batch(inserts("service_catalog", catalog)).catch((e) => { if (!isStateConflict(e)) throw e; });

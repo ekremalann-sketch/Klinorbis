@@ -924,6 +924,8 @@ export const visitCharges = sqliteTable("visit_charges", {
   orderReference: text("order_reference"),
   qty: integer("qty").notNull(),
   priceMinor: integer("price_minor").notNull(),
+  /** Katalogda fiyatı yokken eklenen kalem: tutarı 0 değil, tanımsızdır. */
+  priced: integer("priced", { mode: "boolean" }).notNull().default(true),
   status: text("status").notNull().default("gecerli"),
   reason: text("reason"),
   createdBy: text("created_by").notNull(),
@@ -948,3 +950,26 @@ export const visitPayments = sqliteTable("visit_payments", {
   uniqueIndex("visit_payments_receipt").on(table.receiptNo),
   index("visit_payments_visit").on(table.visitReference),
 ]);
+/** Sonuç ve rapor sürümleri (0030): düzeltme eski sürümü silmez. */
+export const orderRevisions = sqliteTable("order_revisions", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  institution: text("institution").notNull().default("SIM-KURUM-A"),
+  orderReference: text("order_reference").notNull(),
+  revision: integer("revision").notNull(),
+  report: text("report"),
+  enteredBy: text("entered_by").notNull(),
+  enteredAt: integer("entered_at", { mode: "timestamp_ms" }).notNull(),
+  approvedBy: text("approved_by"),
+  approvedAt: integer("approved_at", { mode: "timestamp_ms" }),
+}, (table) => [uniqueIndex("order_revisions_no").on(table.orderReference, table.revision)]);
+/** İstemin gerekçeli adımları: ret, düzeltme, geri çevirme, iptal. */
+export const orderEvents = sqliteTable("order_events", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  institution: text("institution").notNull().default("SIM-KURUM-A"),
+  orderReference: text("order_reference").notNull(),
+  revision: integer("revision"),
+  step: text("step").notNull(),
+  reason: text("reason").notNull(),
+  actor: text("actor").notNull(),
+  at: integer("at", { mode: "timestamp_ms" }).notNull(),
+}, (table) => [index("order_events_order").on(table.orderReference)]);

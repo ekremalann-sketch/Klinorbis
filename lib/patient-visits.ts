@@ -498,11 +498,16 @@ export async function cancelVisit(db: Db, actor: RequestActor, reference: string
     const { visit, steps } = await loadVisit(db, reference);
     if (!canCancel(actor, visit)) fail(visit.status === "acik" && !visit.bedId && !visit.dischargeDecidedAt ? 403 : 409, "Bu ziyaret iptal edilemez; yatakta olan veya taburcu kararı verilen hasta için çıkış akışı kullanılır.", "CANCEL_STATE");
     if (await openAdmission(visit.patientCode)) fail(409, "Sonuçlanmamış yatış kararı var; önce hekim geri almalı.", "ADMISSION_OPEN");
+    // Para veya yapılmış hizmet askıda kalmasın: önce vezne tahsilatı iade eder ve kalemi iptal eder.
+    const [cash] = await db.all<{ paid: number; done: number }>(sql`SELECT (SELECT COUNT(*) FROM visit_payments WHERE visit_reference=${reference} AND status='gecerli') paid,(SELECT COUNT(*) FROM visit_charges WHERE visit_reference=${reference} AND status='gecerli') done`);
+    if (Number(cash.paid)) fail(409, "Bu ziyarette geçerli tahsilat var. Önce vezne tahsilatı iptal edip parayı iade etmeli.", "PAYMENT_EXISTS");
+    if (Number(cash.done)) fail(409, "Bu ziyarette yapılmış hizmet var. Hasta ayrıldıysa çıkış kararı verilir; kalem yanlışsa önce vezne iptal eder.", "SERVICE_EXISTS");
     const now = new Date(), w = work();
+    w.statements.push(...requireRow(db, sql`SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM visit_payments WHERE visit_reference=${reference} AND status='gecerli') AND NOT EXISTS (SELECT 1 FROM visit_charges WHERE visit_reference=${reference} AND status='gecerli')`));
     w.statements.push(...visitWrite(db, visit, now, { status: "iptal", closedAt: now, outcome: input.noShow === true ? "gelmedi" : "ayrildi" }));
     w.statements.push(db.update(visitOrders).set({ status: "iptal", reason, closedAt: now, updatedAt: now, version: sql`version+1` }).where(sql`visit_reference=${reference} AND status NOT IN ('onaylandi','cevaplandi','yapildi','iptal')`));
     for (const s of steps.filter((x) => isOpen(x.chain))) {
-      change(db, actor, w, s, now, { status: "reddedildi", closedAt: now, currentOwner: null }, { action: "reddedildi", reason, decision: "cancelled" }, "chain.reject");
+      change(db, actor, w, s, now, { status: "reddedildi", closedAt: now, currentOwner: null }, { action: "reddedildi", reason: isOrderKind(s.chain.stepKind) ? "Ziyaret iptal edildi." : reason, decision: "cancelled" }, "chain.reject");
       if (s.chain.currentOwner) w.statements.push(...await notice(db, actor, [], [s.chain.currentOwner], visit, "Ziyaret iptal edildi", `${visit.patientCode} · ${reason}`, `flow:${s.chain.reference}:iptal`, now));
     }
     w.audits.push({ actor: actor.email, action: "visit.cancel", resource: visit.reference, detail: reason });

@@ -159,6 +159,104 @@ await test('gelmeyen: açık istem iptal olur, istatistikte ayrı sayılır; ça
   assert.equal((await call(clinical, '/api/clinical?ekran=bugun&ara=SIM-002', 'hekim')).d.rows.length, 1);
 });
 
+const tr = await loadRoute('lib/tr-number.ts');
+await test('sayı okuyucu: tek noktadan sonra üç hane belirsizdir; sınır, üslü ve metin değerde karşılaştırma yapılmaz', () => {
+  const read = (t) => { const n = tr.readNumber(t); return n.kind === 'number' ? n.value : n.kind === 'ambiguous' ? n.options : null; };
+  for (const [t, want] of [['7,4', 7.4], ['7.4', 7.4], ['0.125', 0.125], ['1,017', 1.017], ['250000', 250000], ['250 000', 250000], ['1.234.567', 1234567], ['1.234,5', 1234.5], ['1,234.5', 1234.5], ['1250.125', 1250.125], ['-2,5', -2.5], ['1.234', ['1234', '1,234']], ['250.000', ['250000', '250,000']], ['<5', null], ['1,5x10^3', null], ['1e5', null], ['10³', null], ['Negatif', null], ['1.2.3', null], ['5-10', null], ['', null]]) assert.deepEqual(read(t), want, t);
+  assert.deepEqual(tr.readResult('< 1.000').options, ['<1000', '<1,000']);
+  assert.deepEqual([tr.readResult('> 0.5').text, tr.readResult('13.60').text, tr.readResult('1,5x10^3').text], ['>0,5', '13,60', '1,5x10^3']);
+  for (const t of ['250.000', '<5', '>1000', '1,5x10^3', '10³', 'Pozitif']) assert.equal(tr.rangeSide(t, 100, 200), null, t);
+  assert.deepEqual([tr.rangeSide('250000', 150000, 400000), tr.rangeSide('99,9', 100, null), tr.rangeSide('200,1', 100, 200), tr.rangeSide('5', null, null)], ['ic', 'alt', 'ust', null]);
+  assert.equal(tr.showNumber('250000'), '250\u00a0000'); assert.equal(tr.showNumber(400000), '400\u00a0000'); assert.equal(read(tr.showNumber('1250000,5')), 1250000.5);
+});
+
+const hops = (o) => sqlite.prepare('SELECT h.reason FROM process_chain_hops h JOIN visit_orders v ON v.chain_reference=h.chain_reference WHERE v.reference=?').all(o).map((x) => x.reason).join(' | ');
+async function approvedLab(v, value, extra = {}) {
+  assert.equal((await order(v, ['HMG'])).s, 200); const o = orderOf(v, 'HMG').reference;
+  await go('numune', o, 'collect'); await go('lab', o, 'receive', { barcode: orderOf(v, 'HMG').barcode }); await go('lab', o, 'run');
+  assert.equal((await go('lab', o, 'result', { results: [{ name: 'Trombosit', value, low: '150000', high: '400000', ...extra }] })).s, 200);
+  assert.equal((await go('uzman', o, 'approve')).s, 200); return o;
+}
+let v5, o5;
+await test('belirsiz sayı sonuçta, sınırda ve katalogda sorulur; seçilen değer tek biçimde saklanır', async () => {
+  v5 = await admitted('HST-SIM-005'); assert.equal((await order(v5, ['HMG'])).s, 200); const o = orderOf(v5, 'HMG').reference;
+  await go('numune', o, 'collect'); await go('lab', o, 'receive', { barcode: orderOf(v5, 'HMG').barcode }); await go('lab', o, 'run');
+  for (const r of [{ name: 'Trombosit', value: '250.000', low: '150000' }, { name: 'Trombosit', value: '250000', low: '150.000' }]) { const x = await go('lab', o, 'result', { results: [r] }); assert.deepEqual([x.s, x.d.code], [422, 'NUMBER_AMBIGUOUS']); assert.match(x.d.error, /olarak mı/); }
+  assert.equal((await service('ops', { code: 'TRM', parameters: [{ name: 'Trombosit', low: '150.000' }] })).d.code, 'NUMBER_AMBIGUOUS');
+  assert.equal((await go('lab', o, 'result', { results: [{ name: 'Trombosit', value: '250 000', low: '150000', high: '400000' }, { name: 'Bakı', value: '<5', low: '10' }] })).s, 200);
+  assert.equal((await go('uzman', o, 'approve')).s, 200);
+  assert.deepEqual((await file('hekim', v5)).d.orders[0].results.map((r) => [r.value, r.side]), [['250000', 'ic'], ['<5', null]]);
+});
+
+await test('onaylı sonuç düzeltilir: gerekçe, yeni sürüm, farklı onaylayan, hekime bildirim; eski değer görünür kalır', async () => {
+  const v = await admitted('HST-SIM-006'), o = await approvedLab(v, '90000'); o5 = o;
+  assert.equal((await post('hekim', { action: 'seen', reference: o })).s, 200);
+  for (const who of ['lab', 'hekim', 'rad1']) assert.equal((await go(who, o, 'correct', { reason: 'Yanlış hastanın değeri' })).s, 403, who);
+  assert.equal((await go('uzman', o, 'correct')).s, 400, 'gerekçesiz');
+  const race = await Promise.all([1, 2].map(() => go('uzman', o, 'correct', { reason: 'GIZLIGEREKCE okuma hatası' }))); assert.deepEqual(race.map((r) => r.s).sort(), [200, 409]);
+  let x = (await file('hekim', v)).d.orders[0];
+  assert.deepEqual([x.correcting, x.results, x.previous[0].results[0].value, x.seen], [true, [], '90000', false]);
+  assert.ok(notes('hekim').some((t) => t.startsWith('Sonuç düzeltiliyor')));
+  assert.equal((await go('uzman', o, 'result', { results: [{ name: 'Trombosit', value: '190000', low: '150000', high: '400000' }] })).s, 200);
+  x = (await file('hekim', v)).d.orders[0]; assert.deepEqual(x.previous.map((p) => p.revision), [1], 'onaysız yeni sürüm hekime görünmez'); assert.doesNotMatch(JSON.stringify(x), /190000/);
+  assert.equal((await go('uzman', o, 'approve')).s, 403);
+  sqlite.prepare('INSERT INTO staff_accounts(email,display_label,system_role,active,created_at) VALUES(?,?,?,1,?)').run(at('uzman2'), 'Etiket uzman2', 'clinician', now); sqlite.prepare("INSERT INTO unit_memberships(email,unit_code,unit_role,active) VALUES(?,'LAB','Birim',1)").run(at('uzman2'));
+  assert.equal((await go('uzman2', o, 'approve')).s, 200);
+  x = (await file('hekim', v)).d.orders[0];
+  assert.deepEqual([x.corrected, x.revision, x.results[0].value, x.previous[0].results[0].value, x.previous[0].reason, x.canSee], [true, 2, '190000', '90000', 'GIZLIGEREKCE okuma hatası', true]);
+  assert.ok(notes('hekim').some((t) => t.startsWith('Sonuç düzeltildi')));
+  assert.equal(row('SELECT COUNT(*) n FROM visit_charges WHERE order_reference=?', o).n, 1, 'düzeltme yeniden ücretlenmez');
+});
+
+await test('görüntüleme raporu sürümlüdür: geri gönderilen ve düzeltilen metin kaybolmaz', async () => {
+  const v = await admitted('HST-SIM-007'); await order(v, ['AKC']); const o = orderOf(v, 'AKC').reference; await go('radtek', o, 'shoot');
+  await go('rad1', o, 'report', { text: 'Birinci rapor metni' }); assert.equal((await go('rad2', o, 'return', { reason: 'Taraf bilgisi eksik' })).s, 200);
+  await go('rad1', o, 'report', { text: 'İkinci rapor metni' }); assert.equal((await go('rad2', o, 'approve')).s, 200);
+  let doctor = (await file('hekim', v)).d.orders[0]; assert.deepEqual([doctor.report, doctor.previous, doctor.corrected], ['İkinci rapor metni', [], false], 'onaylanmamış taslak hekime gitmez');
+  await go('rad2', o, 'correct', { reason: 'Ölçüm düzeltilecek' }); await go('rad2', o, 'report', { text: 'Üçüncü rapor metni' }); assert.equal((await go('rad1', o, 'approve')).s, 200);
+  doctor = (await file('hekim', v)).d.orders[0]; assert.deepEqual([doctor.report, doctor.revision, doctor.previous.map((p) => [p.revision, p.report])], ['Üçüncü rapor metni', 3, [[2, 'İkinci rapor metni']]]);
+  const unit = (await call(clinical, '/api/clinical?ekran=liste&tur=goruntuleme&durum=biten', 'rad1')).d.items.find((i) => i.reference === o); assert.deepEqual(unit.previous.map((p) => [p.revision, p.report, p.reason]), [[1, 'Birinci rapor metni', 'Taraf bilgisi eksik'], [2, 'İkinci rapor metni', 'Ölçüm düzeltilecek']]);
+});
+
+await test('gizlilik: klinik metin büro görevlisine, tetkik adı ve gerekçe kayıt, vezne, yönetim ve gözetime kapalı', async () => {
+  for (const [n, unit] of [['krdsek', 'KRD'], ['dhlsek', 'DHL']]) { sqlite.prepare('INSERT INTO staff_accounts(email,display_label,system_role,active,created_at) VALUES(?,?,?,1,?)').run(at(n), `Etiket ${n}`, 'call_agent', now); sqlite.prepare("INSERT INTO unit_memberships(email,unit_code,unit_role,active) VALUES(?,?,'Sekreter',1)").run(at(n), unit); }
+  const v = row('SELECT visit_reference v FROM visit_orders WHERE reference=?', o5).v;
+  await post('hekim', { action: 'order', reference: v, consultUnit: 'KRD', note: 'GIZLINOT sorusu', priority: 'Normal' }); assert.equal((await go('kardiyolog', orderOf(v, 'KONS-KRD').reference, 'answer', { text: 'GIZLICEVAP metni' })).s, 200);
+  await post('hekim', { action: 'procedure', reference: v, service: 'PNS', text: 'GIZLIISLEM metni' });
+  const pages = (who) => Promise.all([file(who, v), call(visits, `/api/visits?ziyaret=${v}`, who), call(clinical, '/api/clinical?ekran=bugun', who), ...['', '&durum=biten'].map((q) => call(clinical, `/api/clinical?ekran=liste${q}`, who))]).then((r) => r.map((x) => x.t).join('\n'));
+  for (const who of ['krdsek', 'dhlsek', 'kabul', 'vezne', 'ops', 'kvkk', 'numune']) assert.doesNotMatch(await pages(who), /GIZLINOT|GIZLICEVAP|GIZLIISLEM|GIZLIGEREKCE/, who);
+  for (const who of ['kabul', 'ops', 'kvkk']) { const t = await pages(who); assert.doesNotMatch(t, /Tam kan sayımı|Akciğer grafisi|Pansuman|HMG|KONS-KRD/, who); assert.equal((await file(who, v)).d.hiddenOrders.total, 3); }
+  assert.match(await pages('hekim'), /GIZLICEVAP/); assert.match(await pages('hemsire'), /GIZLIISLEM/);
+  assert.doesNotMatch(hops(o5), /GIZLIGEREKCE|Tam kan/); assert.equal(row("SELECT COUNT(*) n FROM audit_logs WHERE detail LIKE '%GIZLI%'").n, 0);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) n FROM staff_notifications WHERE (title||detail) LIKE '%GIZLI%'").get().n, 0);
+});
+
+await test('konsültasyon fiyatı katalogdan gelir; fiyatı olmayan kalem tanımsız işaretlenir', async () => {
+  const kons = (extra) => post('ops', { action: 'service', kind: 'konsultasyon', name: 'Kardiyoloji konsültasyonu', unitCode: 'KRD', priceMinor: 45000, ...extra });
+  assert.equal((await kons({ unitCode: 'LAB' })).s, 422); assert.equal((await kons({})).s, 200); assert.equal((await service('ops', { code: 'KONS-ORT' })).s, 422);
+  const v = await admitted('HST-SIM-008'), ask = async (unit, who) => { await post('hekim', { action: 'order', reference: v, consultUnit: unit, note: 'Görüş rica olunur', priority: 'Normal' }); return go(who, orderOf(v, `KONS-${unit}`).reference, 'answer', { text: 'Görüş yazıldı, metin' }); };
+  assert.equal((await ask('KRD', 'kardiyolog')).s, 200); assert.equal((await ask('ORT', 'ortopedi')).s, 200);
+  assert.deepEqual((await file('vezne', v)).d.billing.charges.map((c) => [c.code, c.price, c.priced]), [['KONS-KRD', 45000, true], ['KONS-ORT', 0, false]]);
+});
+
+await test('iptal: geçerli tahsilat ve yapılmış hizmet varken durur; eşzamanlı tahsilatla para askıda kalmaz; iptal ziyarette iade yapılır', async () => {
+  const v = await admitted('HST-SIM-009'), cancel = () => visit('kabul', { action: 'cancel', reference: v, reason: 'Hasta ayrıldı, vazgeçti' });
+  await post('hekim', { action: 'record', reference: v, kind: 'muayene', body: 'Kısa muayene kaydı' });
+  await post('vezne', { action: 'pay', reference: v, amountMinor: 50000, method: 'kart' }); assert.equal((await cancel()).d.code, 'PAYMENT_EXISTS');
+  const pay = row('SELECT id FROM visit_payments WHERE visit_reference=?', v).id; assert.equal((await post('veznesor', { action: 'pay.cancel', reference: v, id: pay, reason: 'İade edildi' })).s, 200);
+  assert.equal((await cancel()).d.code, 'SERVICE_EXISTS');
+  const race = await Promise.all([visit('kabul', { action: 'cancel', reference: v, reason: 'Hasta ayrıldı, vazgeçti' }), post('vezne', { action: 'charge.void', reference: v, id: row('SELECT id FROM visit_charges WHERE visit_reference=?', v).id, reason: 'Yanlış kalem' }), post('vezne', { action: 'pay', reference: v, amountMinor: 50000, method: 'nakit' })]);
+  assert.ok(race.every((r) => r.s < 500));
+  const state = row("SELECT status,(SELECT COUNT(*) FROM visit_payments p WHERE p.visit_reference=v.reference AND p.status='gecerli') paid FROM patient_visits v WHERE reference=?", v); assert.ok(!(state.status === 'iptal' && state.paid), JSON.stringify(state));
+  // Eski sürümde askıda kalmış kayıt: iptal ziyaret + geçerli tahsilat.
+  const old = await admitted('HST-SIM-010'); await post('hekim', { action: 'record', reference: old, kind: 'muayene', body: 'Kısa muayene kaydı' }); await post('vezne', { action: 'pay', reference: old, amountMinor: 50000, method: 'kart' });
+  sqlite.prepare("UPDATE patient_visits SET status='iptal',closed_at=? WHERE reference=?").run(now, old);
+  assert.equal((await call(clinical, '/api/clinical?ekran=vezne', 'veznesor')).d.rows.find((r) => r.reference === old).refund, 50000);
+  assert.equal((await post('vezne', { action: 'pay', reference: old, amountMinor: 1, method: 'kart' })).s, 409);
+  assert.equal((await post('veznesor', { action: 'pay.cancel', reference: old, id: row('SELECT id FROM visit_payments WHERE visit_reference=?', old).id, reason: 'Para iade edildi' })).s, 200);
+  assert.equal((await call(clinical, '/api/clinical?ekran=vezne', 'veznesor')).d.rows.some((r) => r.reference === old), false);
+});
+
 await test('eğitim verisi yalnız demo kilidi altında yazılır ve tekrar çağrı kopya üretmez', async () => {
   const count = () => row('SELECT COUNT(*) n FROM patient_visits').n, before = count();
   await call(clinical, '/api/clinical?ekran=bugun', 'ops'); assert.equal(count(), before);
