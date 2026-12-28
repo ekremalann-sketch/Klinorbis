@@ -36,7 +36,7 @@ type HopRow = typeof processChainHops.$inferSelect;
 type Statement = Parameters<typeof commitWithAudit>[1][number];
 
 export type ChainStatus = "acik" | "islemde" | "onay_bekliyor" | "tamamlandi" | "reddedildi";
-export type HopAction = "alindi" | "yonlendirildi" | "kabul_edildi" | "is_bitti" | "onaylandi" | "geri_gonderildi" | "reddedildi" | "aktarildi" | "tamamlandi";
+export type HopAction = "ilerledi" | "alindi" | "yonlendirildi" | "kabul_edildi" | "is_bitti" | "onaylandi" | "geri_gonderildi" | "reddedildi" | "aktarildi" | "tamamlandi";
 export type ChainAction = "accept" | "complete" | "approve" | "rework" | "transfer" | "return" | "reject";
 
 const APPROVER_ROLES = new Set<SystemRole>(["operations_manager", "unit_manager", "clinician"]);

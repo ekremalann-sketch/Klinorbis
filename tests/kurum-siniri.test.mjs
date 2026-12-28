@@ -9,7 +9,7 @@ import { createD1, loadRoute, setRuntime, browserJson, ORIGIN } from './helpers/
 const OPEN = ['hospital-coordination', 'hospital-coordination/import', 'intake', 'my-unit', 'my-work', 'notifications', 'operations-report', 'push', 'reports/export', 'shifts', 'sks', 'workload', 'workspace'];
 /** Kişi oturumu değil makine imzası isteyen uçlar. */
 const SIGNED = ['automation/agent', 'integrations/n8n', 'integrations/calls', 'integrations/events', 'integrations/messages', 'integrations/schedule'];
-const QUERIES = { 'reports/export': ['CAPACITY', 'NETWORK_SUMMARY', 'TRANSFER', 'DISCHARGE', 'SHIFT', 'AUTOMATION'].map((r) => `?report=${r}`), 'my-unit': ['', '?birim=CTM', '?birim=DHL', '?birim=ULS'], intake: ['', '?kayit=ZNC-20260101-AAAAA1', '?kayit=ZNC-20260101-BBBBB1'], sks: ['', '?page=2'], 'operations-report': ['', '?gun=30'] };
+const QUERIES = { 'reports/export': ['CAPACITY', 'NETWORK_SUMMARY', 'TRANSFER', 'DISCHARGE', 'SHIFT', 'AUTOMATION'].map((r) => `?report=${r}`), 'my-unit': ['', '?birim=CTM', '?birim=DHL', '?birim=ULS'], intake: ['', '?kayit=ZNC-20260101-AAAAA1', '?kayit=ZNC-20260101-BBBBB1'], sks: ['', '?page=2'], 'operations-report': ['', '?gun=30'], clinical: ['', '?ekran=liste', '?ekran=liste&durum=biten', '?ekran=vezne', '?ekran=katalog', ...['A', 'B'].map((k) => `?ekran=dosya&ziyaret=ZYR-20260101-${k}00001`)], 'clinical/analytics': ['', '?bicim=csv'] };
 
 const { d1, sqlite } = await createD1(), now = Date.now(), H = 3600_000;
 setRuntime(d1, { ownerEmail: 'sahip@a-kurum.test', demoEnabled: '0', demoDatabase: '0' });
@@ -56,6 +56,14 @@ for (const k of ['A', 'B']) {
   const bed = (id, v) => insert('simops_beds', k, { id: `${k}-${id}`, campus: `${T} kampüs`, building: '1', floor: '1', unit: 'DHL', room: id, hbys: 'vacant', physical: 'departed', cleaning: 'ready', technical: 1, staffed: 1, review: 0, observed_at: now - 1000, source_version: 1, ...v });
   bed('1'); bed('2', k === 'A' ? { hbys: 'occupied', physical: 'occupied', cleaning: 'dirty' } : { cleaning: 'dirty' }); if (k === 'A') bed('3', { technical: 0 });
   insert('simops_jobs', k, { id: `IS-${k}`, kind: 'cleaning', bed: `${k}-2`, unit: 'CTM', status: 'accepted', owner: agent, version: 1, created_at: now - 3 * H, updated_at: now - 3 * H });
+  // Hasta dosyası tabloları: iki kurumun kaydı da var; uç yalnız ana kuruma açıktır ve her sorgu kurum sütununu süzer.
+  insert('patient_visits', k, { reference: `ZYR-20260101-${k}00001`, patient_code: `HST-SIM-00${k === 'A' ? 1 : 2}`, entry: 'basvuru', branch_unit: 'DHL', care_unit: k === 'A' ? 'DHL' : 'CTM', queue_day: '2026-01-01', queue_no: k === 'A' ? 1 : 2, status: 'acik', opened_by: agent, opened_at: now - H });
+  insert('service_catalog', k, { code: `HZM-${k}`, kind: 'lab', name: `${T} hizmet`, parameters: '[]', price_minor: 100 });
+  insert('visit_orders', k, { reference: `IST-20260101-${k}00001`, visit_reference: `ZYR-20260101-${k}00001`, chain_reference: chain, kind: 'lab', service_code: `HZM-${k}`, service_name: `${T} hizmet`, unit_code: 'DHL', requested_unit: 'DHL', priority: 'Normal', status: 'istendi', created_by: agent, created_at: now - H });
+  insert('order_results', k, { order_reference: `IST-20260101-${k}00001`, revision: 1, position: 0, parameter: `${T} parametre`, value: '1' });
+  insert('visit_records', k, { visit_reference: `ZYR-20260101-${k}00001`, kind: 'muayene', body: `${T} kayıt metni`, author: agent, unit_code: 'DHL' });
+  insert('visit_charges', k, { visit_reference: `ZYR-20260101-${k}00001`, service_code: `HZM-${k}`, service_name: `${T} hizmet`, qty: 1, price_minor: 100 });
+  insert('visit_payments', k, { visit_reference: `ZYR-20260101-${k}00001`, receipt_no: `MKB-${k}`, amount_minor: 50, method: 'nakit' });
   insert('staff_notifications', k, { email: agent, kind: 'task', title: `${T} bildirim`, detail: 'x', path: '/islerim' });
 }
 insert('audit_logs', 'A', { actor: mail('A', 'call_agent'), action: 'x', resource: 'ISARETA denetim' });

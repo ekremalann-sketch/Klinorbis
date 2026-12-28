@@ -39,6 +39,7 @@ const HOP_LABELS: Record<ChainHopDTO["action"], string> = {
   alindi: "Kayıt Alındı (Bağlantı Noktası)",
   yonlendirildi: "Birime Yönlendirildi",
   kabul_edildi: "Birim Tarafından Kabul Edildi",
+  ilerledi: "İşlem Kaydı",
   is_bitti: "İş Bitti, Onaya Gönderildi",
   onaylandi: "Ara Onay Verildi",
   geri_gonderildi: "Eksik Var, Geri Gönderildi",
