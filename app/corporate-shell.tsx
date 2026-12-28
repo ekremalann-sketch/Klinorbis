@@ -4,7 +4,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import {
-  Activity, ArrowLeftRight, BedDouble, Bell, Bot, Briefcase, Building2, CalendarDays, ChartColumn, CheckCheck, ClipboardCheck, ClipboardList, FlaskConical, GitBranch,
+  Activity, ArrowLeftRight, BedDouble, Bell, Bot, Briefcase, Building2, CalendarDays, ChartColumn, CheckCheck, ClipboardCheck, ClipboardList, FlaskConical, GitBranch, HandCoins, HeartPulse, ListChecks, MessagesSquare, ScanLine, TestTubes, TrendingUp, UserPlus,
   LayoutDashboard, LogOut, Menu, Package, Phone, Plug, ScrollText, Shield, ShieldAlert, ShieldCheck, Sparkles, Stethoscope, Truck, UserRoundX, Users, Wrench, X,
   type LucideIcon,
 } from "lucide-react";
@@ -14,7 +14,8 @@ import { chatGPTSignOutPath } from "./auth-paths";
 import "./corporate-shell.css";
 
 const ICONS: Record<string, LucideIcon> = {
-  komuta: LayoutDashboard, birimim: Building2, islerim: Briefcase, temizlik: Sparkles, tasima: Truck, "tasima-dagitim": Truck, "hasta-akisi": Stethoscope,
+  hastalar: HeartPulse, kabul: UserPlus, poliklinik: Stethoscope, laboratuvar: TestTubes, goruntuleme: ScanLine, konsultasyon: MessagesSquare, vezne: HandCoins, analiz: TrendingUp, katalog: ListChecks,
+  komuta: LayoutDashboard, birimim: Building2, islerim: Briefcase, temizlik: Sparkles, tasima: Truck, "tasima-dagitim": Truck, "hasta-akisi": GitBranch,
   yatak: BedDouble, transfer: ArrowLeftRight, devir: ClipboardCheck, depo: Package, izleme: Activity, kodlar: ShieldAlert, sks: ShieldCheck, varliklar: Wrench,
   onaylar: CheckCheck, cagrilar: Phone, talepler: ClipboardList, randevular: CalendarDays, "hekim-yoklugu": UserRoundX,
   raporlar: ChartColumn, staff: Users, routing: GitBranch, audit: ScrollText, denetim: ScrollText, kvkk: ShieldCheck, basvuru: ClipboardCheck, guvenlik: Shield,
@@ -102,7 +103,7 @@ export default function CorporateShell({ activePath, moduleTitle, subtitle, badg
         <div className="cs-brand-row">
           <Link href={home} className="cs-brand" aria-label="Klinorbis ana ekran" onClick={follow(home)}>
             <span className="cs-brand-mark" aria-hidden="true">K</span>
-            <span className="cs-brand-text"><b>KLINORBIS</b><small>Hastane operasyonları</small></span>
+            <span className="cs-brand-text"><b>KLINORBIS</b><small>Hasta ve işlem yönetimi</small></span>
           </Link>
           <button type="button" className="cs-close-btn" aria-label="Menüyü kapat" onClick={() => setDrawerOpen(false)}><X size={18} aria-hidden="true" /></button>
         </div>
@@ -126,7 +127,7 @@ export default function CorporateShell({ activePath, moduleTitle, subtitle, badg
           {actor && <div className="cs-user-card"><b>{actor.label}</b><small>{jobTitleOf(actor)}{units}</small></div>}
           {/* Çıkış üst belge gezintisi olmalı; istemci yönlendiricisi kullanılmaz. */}
           <a className="cs-logout-btn" href={signOut} target="_top"><LogOut size={15} aria-hidden="true" /><span>Çıkış yap</span></a>
-          <p>Yalnız operasyon ve koordinasyon kaydı tutulur; klinik karar üretilmez.</p>
+          <p>Sistem tanı, tedavi veya öncelik önermez; kararları yetkili personel verir.</p>
           <Link className="cs-foot-link" href="/">Tanıtım sitesi</Link>
         </div>
       </aside>

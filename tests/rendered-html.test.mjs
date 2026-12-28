@@ -38,7 +38,7 @@ test("renders the public product presentation with security headers", async () =
   );
   const html = await response.text();
   assert.match(html, productTitle);
-  assert.match(html, /HASTANE OPERASYON KONTROL KULESİ/i);
+  assert.match(html, /Hastanın girişinden sonucuna kadar tek akış/i);
 });
 
 test("renders direct operation routes instead of losing the click target", async () => {

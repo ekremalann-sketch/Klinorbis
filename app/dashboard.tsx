@@ -446,7 +446,7 @@ const viewPaths: Record<View, string> = {
   audit: "/audit",
 };
 const titles: Record<View, string> = {
-  dashboard: "Komuta merkezi",
+  dashboard: "Operasyon merkezi",
   mywork: "İşlerim",
   myunit: "Birimim",
   routing: "Birimler ve Yönlendirme",

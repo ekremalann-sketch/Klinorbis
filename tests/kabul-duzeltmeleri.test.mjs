@@ -110,7 +110,7 @@ await test('personel kaydı ile denetim kaydı birlikte yazılır; denetim yazı
 await test('ortak menü: açılış ekranı role göredir, işi olmayan ekran sunulmaz, ana sayfa tanıtım sitesine gitmez', async () => {
   const home = (role, unitCodes, unitRoles = []) => menu.appHome({ role, unitCodes, unitRoles }), hrefs = (role, unitCodes, unitRoles = []) => menu.appMenu({ role, unitCodes, unitRoles }).map((m) => m.href);
   assert.deepEqual([home('operations_manager', []), home('unit_manager', ['DHL']), home('clinician', ['DHL']), home('call_agent', ['CTM'], ['Temizlik personeli']), home('call_agent', ['ULS'], ['Taşıma personeli']), home('call_agent', ['KBL']), home('privacy_officer', []), home('security_officer', [])],
-    ['/merkez', '/birimim', '/islerim', '/temizlik', '/tasima', '/hasta-akisi', '/privacy', '/security']);
+    ['/hastalar', '/hastalar', '/poliklinik', '/temizlik', '/tasima', '/hastalar', '/privacy', '/security']);
   for (const unit of ['TKH', 'MTF', 'BMD', 'KLT']) for (const role of ['call_agent', 'unit_manager']) assert.ok(!hrefs(role, [unit]).some((h) => ['/yatak', '/capacity', '/temizlik', '/tasima', '/hasta-akisi'].includes(h)), `${role} ${unit}`);
   for (const role of ['operations_manager', 'unit_manager', 'clinician', 'call_agent', 'privacy_officer', 'security_officer']) { const list = hrefs(role, ['DHL']); assert.ok(!list.includes('/')); assert.equal(new Set(list).size, list.length); assert.ok(role === 'operations_manager' || !list.includes('/staff')); }
   const me = (await call(notifications, '/api/notifications')('temizlik')).d.actor;

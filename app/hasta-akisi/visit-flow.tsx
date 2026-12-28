@@ -2,21 +2,20 @@
 // Hasta akışı: kayıt, sıra, tetkik, yatış, taburcu ve çıkış adımları. Kurallar sunucuda uygulanır (lib/patient-visits.ts);
 // ekran yalnız sunucunun izin verdiği işlemi gösterir. Kimlik alanı yoktur; hasta yalnız kurgusal kodla görünür.
 import { useState } from "react";
-import type { StepView, visitBoard } from "../../lib/patient-visits";
-import { DELIVERY_STEPS, DISCHARGE_STEPS, PROVISION_ERRORS, STEP_LABELS, STEP_STATUS, TEST_KINDS } from "../../lib/visit-steps";
+import type { StepView } from "../../lib/patient-visits";
+import { DELIVERY_STEPS, PROVISION_ERRORS, STEP_STATUS } from "../../lib/visit-steps";
 import CorporateShell from "../corporate-shell";
 import { useQueryParam } from "../use-query";
 import { api, FormDialog, Opt, Receipt, Req, StaleBanner, StateBox, useLive } from "../work-ui";
+import { VisitDialogs, type Board, type VisitDialog } from "./visit-dialogs";
 import "../flow.css";
 
-type Board = Awaited<ReturnType<typeof visitBoard>>;
 type Detail = NonNullable<Board["detail"]>;
-type Dialog = { kind: "reject" | "finish" | "noBed"; step: StepView } | { kind: "test" | "admit" | "discharge" | "undo" | "cancelAdmission" | "reroute" | "cancel"; step?: undefined } | null;
+type Dialog = VisitDialog | null;
 const PROVISION: Record<string, string> = { alindi: "Alındı", gerekmiyor: "Gerekmiyor", hata: "Sorunlu, provizyon biriminde", reddedildi: "Reddedildi", bekliyor: "Bekliyor" };
 const OUTCOME: Record<string, string> = { taburcu: "Taburcu oldu", ayaktan: "Ayaktan çıkış yaptı", ayrildi: "İptal edildi" };
 const clock = (t: number) => new Date(t).toLocaleString("tr-TR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
 const span = (m: number) => (m < 60 ? `${m} dk` : `${Math.floor(m / 60)} sa ${m % 60} dk`);
-const localInput = (t: number) => { const d = new Date(t - new Date(t).getTimezoneOffset() * 60_000); return d.toISOString().slice(0, 16); };
 const EMPTY = { patientCode: "", entry: "basvuru", appointmentRef: "", branch: "", provision: "", provisionError: "" };
 
 export default function VisitFlow() {
@@ -30,8 +29,6 @@ export default function VisitFlow() {
   const data = live.data ?? (live.status === "loading" ? last : null);
   const [busy, setBusy] = useState(false), [receipt, setReceipt] = useState(""), [error, setError] = useState("");
   const [openForm, setOpenForm] = useState(false), [form, setForm] = useState(EMPTY), [dialog, setDialog] = useState<Dialog>(null);
-  const [fields, setFields] = useState<Record<string, string | boolean>>({});
-  const field = (k: string) => String(fields[k] ?? ""), flag = (k: string) => fields[k] === true, put = (k: string, v: string | boolean) => setFields((f) => ({ ...f, [k]: v }));
 
   const send = async (body: Record<string, unknown>, done: string) => { await api("/api/visits", body); setReceipt(done); setError(""); await live.reload(); window.dispatchEvent(new Event("klinorbis:refresh")); };
   async function run(body: Record<string, unknown>, done: string) {
@@ -48,7 +45,7 @@ export default function VisitFlow() {
     finally { setBusy(false); }
   }
   const show = (reference: string) => { setPicked(reference); window.history.replaceState(null, "", `/hasta-akisi?ziyaret=${reference}`); window.setTimeout(() => document.getElementById("fl-detail")?.scrollIntoView({ block: "nearest", behavior: "smooth" }), 50); };
-  const ask = (next: NonNullable<Dialog>) => { setFields(next.kind === "discharge" ? Object.fromEntries(DISCHARGE_STEPS.map((k) => [k, true])) : next.kind === "test" ? { transport: true } : {}); setDialog(next); };
+  const ask = (next: NonNullable<Dialog>) => setDialog(next);
   const detail = selected && data?.detail?.reference === selected ? data.detail : null;
   const needsForm = (s: StepView) => DELIVERY_STEPS.includes(s.kind) || s.kind === "provizyon" || s.kind === "yatis";
 
@@ -59,9 +56,9 @@ export default function VisitFlow() {
     {s.canRetry && <button type="button" className="wk-secondary" disabled={busy} onClick={() => void run({ action: "retry", reference: s.reference }, `${s.label} yeniden istendi.`)}>Yeniden iste</button>}
   </div>;
 
-  return <CorporateShell activePath="/hasta-akisi" moduleTitle="Hasta akışı"><main className="fl">
+  return <CorporateShell activePath="/hasta-akisi" moduleTitle="Yatış ve çıkış adımları"><main className="fl">
     <div className="fl-head">
-      <div><h1>Hasta akışı</h1><p className="fl-muted">Kayıttan çıkışa her adım. Yalnız kurgusal hasta kodu kullanılır; branşı hasta, önceliği ve kararları hekim belirler.</p></div>
+      <div><h1>Yatış ve çıkış adımları</h1><p className="fl-muted">Kayıttan çıkışa her adım. Yalnız kurgusal hasta kodu kullanılır; branşı hasta, önceliği ve kararları hekim belirler.</p></div>
       {data?.actor.canOpen && <button type="button" className="wk-primary" onClick={() => { setForm(EMPTY); setOpenForm(true); }}>Yeni ziyaret</button>}
     </div>
     <StaleBanner live={live} />
@@ -116,66 +113,15 @@ export default function VisitFlow() {
       {form.provision === "hata" && <label className="wk-field"><span>Sorunun nedeni <Req /></span><select value={form.provisionError} onChange={(e) => setForm({ ...form, provisionError: e.target.value })}><option value="">Seçin</option>{Object.entries(PROVISION_ERRORS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>}
     </FormDialog>
 
-    <FormDialog open={dialog?.kind === "reject"} title={`Geri çevir: ${dialog?.step?.label ?? ""}`} description="Adımı isteyen kişi ve hastanın bulunduğu birim gerekçeyi görür." submitLabel="Geri çevir" danger submitDisabled={field("reason").trim().length < 5} onClose={() => setDialog(null)}
-      onSubmit={async () => { await send({ action: "reject", reference: dialog!.step!.reference, reason: field("reason") }, "Adım gerekçesiyle geri çevrildi."); setDialog(null); }}>
-      <label className="wk-field"><span>Gerekçe <Req /></span><textarea rows={3} maxLength={300} value={field("reason")} onChange={(e) => put("reason", e.target.value)} /></label><small className="wk-hint">En az 5 karakter. Hasta bilgisi yazmayın.</small>
-    </FormDialog>
-
-    <FormDialog open={dialog?.kind === "noBed"} title="Biriminizde hazır yatak yok" description="Hastayı şimdi kabul ederseniz taşıma işi açılır ve hasta yatak hazır olmadan birime gelebilir." submitLabel="Yine de kabul et" danger submitDisabled={!flag("noBedConfirmed") || field("reason").trim().length < 5} onClose={() => setDialog(null)}
-      onSubmit={async () => { await send({ action: "accept", reference: dialog!.step!.reference, noBedConfirmed: true, reason: field("reason") }, "Yatış, hazır yatak olmadan gerekçesiyle kabul edildi."); setDialog(null); }}>
-      <label className="fl-check"><input type="checkbox" checked={flag("noBedConfirmed")} onChange={(e) => put("noBedConfirmed", e.target.checked)} /> Hazır yatak olmadığını gördüm</label>
-      <label className="wk-field"><span>Gerekçe <Req /></span><textarea rows={3} maxLength={300} value={field("reason")} onChange={(e) => put("reason", e.target.value)} /></label><small className="wk-hint">En az 5 karakter. Hasta bilgisi yazmayın.</small>
-    </FormDialog>
-
-    <FormDialog open={dialog?.kind === "finish"} title={dialog?.step ? dialog.step.kind === "yatis" ? "Hastayı yatağa yerleştir" : dialog.step.kind === "provizyon" ? "Provizyon sonucu" : "Teslim onayı" : ""} description={dialog?.step ? `${dialog.step.patientCode} · ${dialog.step.location ?? ""}` : ""} submitLabel="Kaydet" onClose={() => setDialog(null)}
-      submitDisabled={!dialog?.step || (dialog.step.kind === "yatis" ? !field("bedId") : dialog.step.kind === "provizyon" ? !field("result") : !flag("identifiersVerified") || !flag("receiverConfirmed") || !field("receiver").trim())}
-      onSubmit={async () => { const s = dialog!.step!; await send({ action: "finish", reference: s.reference, ...(s.kind === "yatis" ? { bedId: field("bedId") } : s.kind === "provizyon" ? { result: field("result") } : { identifiersVerified: true, receiverConfirmed: true, receiver: field("receiver") }) }, `${s.label} tamamlandı.`); setDialog(null); }}>
-      {dialog?.step?.kind === "yatis" ? <label className="wk-field"><span>Hazır yatak <Req /></span><select value={field("bedId")} onChange={(e) => put("bedId", e.target.value)}><option value="">{detail?.readyBeds.length ? "Yatak seçin" : "Biriminizde hazır yatak yok"}</option>{detail?.readyBeds.map((b) => <option key={b.id} value={b.id}>{b.id} · {b.floor} · Oda {b.room}</option>)}</select></label>
-        : dialog?.step?.kind === "provizyon" ? <fieldset className="wk-choice"><legend>Sonuç <Req /></legend><label><input type="radio" name="prv" checked={field("result") === "alindi"} onChange={() => put("result", "alindi")} /> Provizyon alındı</label><label><input type="radio" name="prv" checked={field("result") === "reddedildi"} onChange={() => put("result", "reddedildi")} /> Provizyon reddedildi</label></fieldset>
-        : <><label className="fl-check"><input type="checkbox" checked={flag("identifiersVerified")} onChange={(e) => put("identifiersVerified", e.target.checked)} /> {dialog?.step?.testKind === "numune" ? "Numune etiketini iki bilgiyle doğruladım" : "Hastayı iki kimlik bilgisiyle doğruladım"}</label>
-          <label className="fl-check"><input type="checkbox" checked={flag("receiverConfirmed")} onChange={(e) => put("receiverConfirmed", e.target.checked)} /> Teslim alan kişi teslimi onayladı</label>
-          <label className="wk-field"><span>Teslim alan personel kodu <Req /></span><input value={field("receiver")} maxLength={38} onChange={(e) => put("receiver", e.target.value.toUpperCase())} placeholder="PRS-SIM-004" /></label></>}
-    </FormDialog>
-
-    <FormDialog open={dialog?.kind === "test"} title="Tetkik takibi başlat" description="Tetkik istemi HBYS'de yapılır. Burada yalnız götürme, sıra ve geri getirme izlenir; tetkik adı veya sonuç yazılmaz." submitLabel="Takibi başlat" submitDisabled={!field("kind") || !field("unit") || !field("priority")} onClose={() => setDialog(null)}
-      onSubmit={async () => { await send({ action: "test", reference: selected, kind: field("kind"), unit: field("unit"), priority: field("priority"), transport: flag("transport") }, flag("transport") ? "Taşıma ekibine iletildi." : "Tetkik birimine iletildi."); setDialog(null); }}>
-      <label className="wk-field"><span>Tür <Req /></span><select value={field("kind")} onChange={(e) => put("kind", e.target.value)}><option value="">Seçin</option>{Object.entries(TEST_KINDS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
-      <label className="wk-field"><span>Birim <Req /></span><select value={field("unit")} onChange={(e) => put("unit", e.target.value)}><option value="">Seçin</option>{data?.testUnits.map((u) => <option key={u.code} value={u.code}>{u.name}</option>)}</select></label>
-      <fieldset className="wk-choice"><legend>Öncelik (hekim kararı) <Req /></legend><label><input type="radio" name="prio" checked={field("priority") === "Normal"} onChange={() => put("priority", "Normal")} /> Normal</label><label><input type="radio" name="prio" checked={field("priority") === "Acil"} onChange={() => put("priority", "Acil")} /> Acil</label></fieldset>
-      <label className="fl-check"><input type="checkbox" checked={flag("transport")} onChange={(e) => put("transport", e.target.checked)} /> Taşıma ekibi götürsün</label>
-    </FormDialog>
-
-    <FormDialog open={dialog?.kind === "admit"} title="Yatış kararını kaydet" description="Yalnız kararın saati ve hedef birim kaydedilir. Servis kabul edince taşıma işi açılır." submitLabel="Kararı kaydet" submitDisabled={!field("unit")} onClose={() => setDialog(null)}
-      onSubmit={async () => { await send({ action: "admit", reference: selected, unit: field("unit"), ...(field("at") ? { decidedAt: new Date(field("at")).getTime() } : {}) }, "Yatış isteği servise iletildi; yatış sayacı başladı."); setDialog(null); }}>
-      <label className="wk-field"><span>Yatacağı birim <Req /></span><select value={field("unit")} onChange={(e) => put("unit", e.target.value)}><option value="">Seçin</option>{data?.branches.map((b) => <option key={b.code} value={b.code}>{b.name}</option>)}</select></label>
-      <DecisionTime value={field("at")} max={data?.serverNow} set={(v) => put("at", v)} />
-    </FormDialog>
-
-    <FormDialog open={dialog?.kind === "discharge"} title={detail?.bedId ? "Taburcu kararını kaydet" : "Çıkış kararını kaydet"} description="Gereken adımlar ilgili birimlere aynı anda gider. Hepsi bitince fiziksel çıkış adımı açılır." submitLabel="Kararı kaydet" onClose={() => setDialog(null)}
-      onSubmit={async () => { await send({ action: "discharge", reference: selected, steps: DISCHARGE_STEPS.filter((k) => flag(k)), ...(field("at") ? { decidedAt: new Date(field("at")).getTime() } : {}) }, "Karar kaydedildi; adımlar birimlere iletildi."); setDialog(null); }}>
-      <fieldset className="wk-choice"><legend>Gereken adımlar</legend>{DISCHARGE_STEPS.map((k) => <label key={k}><input type="checkbox" checked={flag(k)} onChange={(e) => put(k, e.target.checked)} /> {STEP_LABELS[k]}</label>)}</fieldset>
-      <DecisionTime value={field("at")} max={data?.serverNow} set={(v) => put("at", v)} />
-    </FormDialog>
-
-    <FormDialog open={dialog?.kind === "reroute"} title="Yeniden yönlendir" description="Hastanın yeni seçtiği branşı girin; yeni sıra numarası verilir." submitLabel="Yönlendir" submitDisabled={!field("branch")} onClose={() => setDialog(null)}
-      onSubmit={async () => { await send({ action: "reroute", reference: selected, branch: field("branch") }, "Ziyaret yeni branşa yönlendirildi."); setDialog(null); }}>
-      <label className="wk-field"><span>Branş <Req /></span><select value={field("branch")} onChange={(e) => put("branch", e.target.value)}><option value="">Seçin</option>{data?.branches.map((b) => <option key={b.code} value={b.code}>{b.name}</option>)}</select></label>
-    </FormDialog>
-
-    <FormDialog open={dialog?.kind === "undo" || dialog?.kind === "cancelAdmission" || dialog?.kind === "cancel"} danger title={dialog?.kind === "undo" ? "Taburcu kararını geri al" : dialog?.kind === "cancelAdmission" ? "Yatış kararını geri al" : "Ziyareti iptal et"} description="Açık adımlar kapanır; ilgili birimler gerekçeyle bilgilendirilir." submitLabel={dialog?.kind === "cancel" ? "Ziyareti iptal et" : "Kararı geri al"} submitDisabled={field("reason").trim().length < 5} onClose={() => setDialog(null)}
-      onSubmit={async () => { await send({ action: dialog!.kind === "undo" ? "discharge.undo" : dialog!.kind === "cancelAdmission" ? "admit.cancel" : "cancel", reference: selected, reason: field("reason") }, "Kaydedildi."); setDialog(null); }}>
-      <label className="wk-field"><span>Gerekçe <Req /></span><textarea rows={3} maxLength={300} value={field("reason")} onChange={(e) => put("reason", e.target.value)} /></label><small className="wk-hint">En az 5 karakter. Tanı veya hasta bilgisi yazmayın.</small>
-    </FormDialog>
+    {dialog && <VisitDialogs key={`${dialog.kind}:${dialog.step?.reference ?? ""}`} dialog={dialog} onClose={() => setDialog(null)} selected={selected} data={data} send={send} />}
   </main></CorporateShell>;
 }
 
-function DecisionTime({ value, max, set }: { value: string; max?: number; set: (v: string) => void }) {
-  return <label className="wk-field"><span>Karar saati <Opt /></span><input type="datetime-local" value={value} max={max ? localInput(max) : undefined} onChange={(e) => set(e.target.value)} /><small className="wk-hint">Boş bırakılırsa şu an kaydedilir.</small></label>;
-}
 
 function VisitDetail({ detail: d, busy, ask, buttons }: { detail: Detail; busy: boolean; ask: (next: NonNullable<Dialog>) => void; buttons: (s: StepView) => React.ReactNode }) {
   const a = d.actions, open = d.steps.filter((s) => ["acik", "islemde", "onay_bekliyor"].includes(s.status)), retry = d.steps.filter((s) => s.canRetry);
   return <>
+    <a className="wk-link" href={`/hasta-dosyasi?ziyaret=${d.reference}`}>Hasta dosyasını aç</a>
     <div className="fl-line"><h2>{d.patientCode} · {d.reference}</h2><span className="fl-tag" data-tone={d.status === "acik" ? undefined : d.status === "iptal" ? "bad" : "ok"}>{d.status === "acik" ? "Açık ziyaret" : OUTCOME[d.outcome ?? ""] ?? "Kapandı"}</span></div>
     {d.partial && <p className="fl-muted">Yalnız biriminizin adımları gösteriliyor.</p>}
     <dl className="fl-facts">
@@ -189,7 +135,7 @@ function VisitDetail({ detail: d, busy, ask, buttons }: { detail: Detail; busy: 
     {Object.values(a).some(Boolean) && <div className="fl-actions" role="group" aria-label="Ziyaret işlemleri">
       {a.discharge && <button type="button" className="wk-primary" disabled={busy} onClick={() => ask({ kind: "discharge" })}>{d.bedId ? "Taburcu kararı" : "Çıkış kararı"}</button>}
       {a.admit && <button type="button" className="wk-primary" disabled={busy} onClick={() => ask({ kind: "admit" })}>Yatış kararı</button>}
-      {a.test && <button type="button" className="wk-secondary" disabled={busy} onClick={() => ask({ kind: "test" })}>Tetkik takibi</button>}
+      {a.test && <button type="button" className="wk-secondary" disabled={busy} onClick={() => ask({ kind: "test" })}>Tetkike götürme</button>}
       {a.reroute && <button type="button" className="wk-primary" disabled={busy} onClick={() => ask({ kind: "reroute" })}>Yeniden yönlendir</button>}
       {a.undoDischarge && <button type="button" className="wk-secondary" disabled={busy} onClick={() => ask({ kind: "undo" })}>Taburcu kararını geri al</button>}
       {a.cancelAdmission && <button type="button" className="wk-secondary" disabled={busy} onClick={() => ask({ kind: "cancelAdmission" })}>Yatış kararını geri al</button>}
