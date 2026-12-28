@@ -13,7 +13,7 @@ const shortDay = (d: string) => `${d.slice(8)}.${d.slice(5, 7)}`;
 
 export default function Stats() {
   const [today] = useState(() => Date.now()), [from, setFrom] = useState(iso(today - 13 * 86_400_000)), [to, setTo] = useState(iso(today)), [branch, setBranch] = useState(""), [unit, setUnit] = useState(""), [weekly, setWeekly] = useState(false);
-  const query = `bas=${from}&bit=${to}${branch ? `&brans=${branch}` : ""}${unit ? `&birim=${unit}` : ""}`, live = useLive<ClinicalStats>(`/api/clinical/analytics?${query}`, 120_000), d = live.data;
+  const query = `bas=${encodeURIComponent(from)}&bit=${encodeURIComponent(to)}${branch ? `&brans=${encodeURIComponent(branch)}` : ""}${unit ? `&birim=${encodeURIComponent(unit)}` : ""}`, live = useLive<ClinicalStats>(`/api/clinical/analytics?${query}`, 120_000), d = live.data;
   const maxBranch = Math.max(1, ...(d?.branches.map((b) => b.visits) ?? [1])), maxUnit = Math.max(1, ...(d?.unitLoad.map((b) => b.requested) ?? [1])), maxDoctor = Math.max(1, ...(d?.clinicians.map((b) => b.visits) ?? [1]));
   const weeks = d ? [...d.days.reduce((m, x) => { const t = Date.parse(`${x.day}T00:00:00Z`), monday = new Date(t - ((new Date(t).getUTCDay() + 6) % 7) * 86_400_000).toISOString().slice(0, 10); return m.set(monday, (m.get(monday) ?? 0) + x.total); }, new Map<string, number>())] : [];
   const series = d ? weekly ? weeks.map(([k, v]) => ({ key: shortDay(k), value: v, hint: `${shortDay(k)} haftası` })) : d.days.map((x) => ({ key: shortDay(x.day), value: x.total, hint: x.day })) : [];
