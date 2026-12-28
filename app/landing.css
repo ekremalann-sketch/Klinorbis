@@ -1,0 +1,52 @@
+/* Tanıtım sayfası: ürün ekranı görselleri uygulamanın tablo diliyle çizilir. */
+.lp .marketing-header { background: #0b213c; position: relative; }
+.lp-hero { display: grid; gap: 32px; padding: 56px clamp(18px, 5vw, 76px) 60px; background: #0b213c; color: #fff; align-items: center; }
+.lp-lead h1 { margin: 0; max-width: 14ch; font-size: clamp(2rem, 4.2vw, 3.2rem); line-height: 1.1; letter-spacing: -0.025em; text-wrap: balance; }
+.lp-lead p { margin: 18px 0 26px; max-width: 48ch; font-size: 1.08rem; line-height: 1.6; color: #cbd9e8; }
+.lp-section { padding: 60px clamp(18px, 5vw, 76px); background: #fff; color: #172033; }
+.lp-section h2 { margin: 0 0 24px; max-width: 24ch; font-size: clamp(1.5rem, 2.6vw, 2.1rem); line-height: 1.2; letter-spacing: -0.02em; text-wrap: balance; }
+.lp-section p { max-width: 58ch; margin: 0 0 14px; line-height: 1.65; color: #46546a; }
+.lp-alt { background: #f1f5f9; }
+.lp-path { display: grid; gap: 0 28px; margin: 0; padding: 0; list-style: none; }
+.lp-path li { display: flex; gap: 14px; padding: 16px 0; border-top: 1px solid #cfdae5; }
+.lp-path li > b { flex: none; width: 28px; height: 28px; display: grid; place-items: center; border-radius: 50%; background: #1a6dc0; color: #fff; font-size: 0.85rem; }
+.lp-path strong, .lp-path span { display: block; }
+.lp-path span { margin-top: 3px; line-height: 1.55; color: #46546a; font-size: 0.95rem; }
+.lp-two { display: grid; gap: 32px; align-items: center; }
+.lp-two h2 { margin-bottom: 16px; }
+.lp-screens, .lp-bounds { display: grid; gap: 0 36px; }
+.lp-screens article, .lp-bounds article { padding: 18px 0; border-top: 1px solid #cfdae5; }
+.lp-screens h3, .lp-bounds h3 { margin: 0 0 6px; font-size: 1.05rem; }
+.lp-screens p, .lp-bounds p { margin: 0; font-size: 0.95rem; }
+.lp .lp-support { margin: 22px 0 0; font-size: 0.95rem; }
+.lp-frame { margin: 0; min-width: 0; border: 1px solid #c3d0dd; border-radius: 10px; background: #fff; color: #172033; overflow: hidden; box-shadow: 0 14px 34px rgb(5 20 40 / 18%); }
+.lp-frame figcaption { display: flex; justify-content: space-between; gap: 12px; padding: 11px 14px; border-bottom: 1px solid #d5dfea; font-size: 0.88rem; }
+.lp-frame figcaption span { color: #5b6676; font-size: 0.78rem; }
+.lp-frame table { width: 100%; border-collapse: collapse; font-size: 0.83rem; font-variant-numeric: tabular-nums; }
+.lp-frame th { padding: 7px 12px; text-align: left; background: #f3f6f9; color: #5b6676; font-size: 0.74rem; white-space: nowrap; }
+.lp-frame td { padding: 9px 12px; border-top: 1px solid #e6ecf2; white-space: nowrap; }
+.lp-frame i { font-style: normal; padding: 2px 7px; border-radius: 4px; background: #eef2f6; font-size: 0.75rem; font-weight: 600; }
+.lp-frame i[data-tone="ok"] { background: #e3f5ea; color: #14582f; }
+.lp-frame i[data-tone="warn"] { background: #fff3cd; color: #6c4800; }
+.lp-frame i[data-tone="bad"] { background: #fde4e4; color: #8c1414; }
+.lp-frame i[data-tone="info"] { background: #e4effb; color: #114a86; }
+.lp-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-bottom: 1px solid #d5dfea; }
+.lp-strip div { padding: 10px 14px; border-right: 1px solid #e6ecf2; }
+.lp-strip b, .lp-strip span { display: block; }
+.lp-strip b { font-size: 1.2rem; }
+.lp-strip span { color: #5b6676; font-size: 0.75rem; }
+.lp-scroll { overflow-x: auto; }
+.lp-frame svg { display: block; width: 100%; padding: 14px; }
+.lp-frame rect { fill: #2a78d6; }
+.lp-frame line { stroke: #a9b7c6; }
+.lp-frame text { font-size: 11px; fill: #46546a; }
+@media (min-width: 900px) {
+  .lp-path { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .lp-short { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .lp-screens, .lp-bounds { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .lp-two { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); }
+  .lp-rev { grid-template-columns: minmax(0, 6fr) minmax(0, 5fr); }
+}
+@media (min-width: 1080px) { .lp-hero { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); } }
+@media (max-width: 899px) { .lp-hero { padding-top: 36px; padding-bottom: 40px; } .lp-section { padding-block: 40px; } }
+.lp h1, .lp h2, .lp h3 { font-weight: 700; }

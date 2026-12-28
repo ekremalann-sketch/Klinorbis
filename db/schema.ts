@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 export const tickets = sqliteTable("tickets", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -766,7 +766,11 @@ export const patientVisits = sqliteTable("patient_visits", {
   closedAt: integer("closed_at", { mode: "timestamp_ms" }),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
   version: integer("version").notNull().default(1),
+  institution: text("institution").notNull().default("SIM-KURUM-A"),
+  calledAt: integer("called_at", { mode: "timestamp_ms" }),
+  calledRoom: text("called_room"),
 }, (table) => [
+  index("patient_visits_opened").on(table.openedAt),
   uniqueIndex("patient_visits_one_open").on(table.patientCode).where(sql`status = 'acik'`),
   uniqueIndex("patient_visits_queue").on(table.branchUnit, table.queueDay, table.queueNo),
   index("patient_visits_care").on(table.careUnit, table.status),
@@ -820,3 +824,152 @@ export const stockRequests = sqliteTable("stock_requests", {
   issuedBy: text("issued_by"),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
 }, (table) => [index("stock_requests_item").on(table.itemCode)]);
+
+// Hasta dosyası (0029): istem, sonuç, hekim kaydı, hizmet kataloğu ve vezne.
+export const serviceCatalog = sqliteTable("service_catalog", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  institution: text("institution").notNull().default("SIM-KURUM-A"),
+  code: text("code").notNull(),
+  kind: text("kind").notNull(),
+  name: text("name").notNull(),
+  unitCode: text("unit_code"),
+  specimen: text("specimen"),
+  parameters: text("parameters").notNull().default("[]"),
+  targetMinutes: integer("target_minutes"),
+  priceMinor: integer("price_minor"),
+  active: integer("active", { mode: "boolean" }).notNull().default(true),
+  updatedBy: text("updated_by").notNull(),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+  version: integer("version").notNull().default(1),
+}, (table) => [
+  uniqueIndex("service_catalog_code").on(table.institution, table.code),
+]);
+export const visitOrders = sqliteTable("visit_orders", {
+  reference: text("reference").primaryKey(),
+  institution: text("institution").notNull().default("SIM-KURUM-A"),
+  visitReference: text("visit_reference").notNull(),
+  chainReference: text("chain_reference").notNull(),
+  kind: text("kind").notNull(),
+  serviceCode: text("service_code").notNull(),
+  serviceName: text("service_name").notNull(),
+  unitCode: text("unit_code").notNull(),
+  requestedUnit: text("requested_unit").notNull(),
+  priority: text("priority").notNull(),
+  note: text("note"),
+  status: text("status").notNull().default("istendi"),
+  barcode: text("barcode"),
+  scheduledAt: integer("scheduled_at", { mode: "timestamp_ms" }),
+  collectedAt: integer("collected_at", { mode: "timestamp_ms" }),
+  collectedBy: text("collected_by"),
+  receivedAt: integer("received_at", { mode: "timestamp_ms" }),
+  receivedBy: text("received_by"),
+  performedAt: integer("performed_at", { mode: "timestamp_ms" }),
+  performedBy: text("performed_by"),
+  resultedAt: integer("resulted_at", { mode: "timestamp_ms" }),
+  resultedBy: text("resulted_by"),
+  approvedAt: integer("approved_at", { mode: "timestamp_ms" }),
+  approvedBy: text("approved_by"),
+  closedAt: integer("closed_at", { mode: "timestamp_ms" }),
+  dueAt: integer("due_at", { mode: "timestamp_ms" }),
+  report: text("report"),
+  reason: text("reason"),
+  seenAt: integer("seen_at", { mode: "timestamp_ms" }),
+  seenBy: text("seen_by"),
+  createdBy: text("created_by").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+  version: integer("version").notNull().default(1),
+}, (table) => [
+  uniqueIndex("visit_orders_barcode").on(table.barcode).where(sql`barcode IS NOT NULL`),
+  index("visit_orders_visit").on(table.visitReference),
+  index("visit_orders_unit").on(table.unitCode, table.status),
+  index("visit_orders_created").on(table.createdAt),
+]);
+export const orderResults = sqliteTable("order_results", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  institution: text("institution").notNull().default("SIM-KURUM-A"),
+  orderReference: text("order_reference").notNull(),
+  revision: integer("revision").notNull(),
+  position: integer("position").notNull(),
+  parameter: text("parameter").notNull(),
+  value: text("value").notNull(),
+  unitLabel: text("unit_label"),
+  refLow: real("ref_low"),
+  refHigh: real("ref_high"),
+  enteredBy: text("entered_by").notNull(),
+  enteredAt: integer("entered_at", { mode: "timestamp_ms" }).notNull(),
+}, (table) => [
+  uniqueIndex("order_results_row").on(table.orderReference, table.revision, table.position),
+]);
+export const visitRecords = sqliteTable("visit_records", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  institution: text("institution").notNull().default("SIM-KURUM-A"),
+  visitReference: text("visit_reference").notNull(),
+  kind: text("kind").notNull(),
+  body: text("body").notNull(),
+  replacesId: integer("replaces_id"),
+  author: text("author").notNull(),
+  unitCode: text("unit_code").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+}, (table) => [
+  index("visit_records_visit").on(table.visitReference, table.kind),
+  uniqueIndex("visit_records_replaces").on(table.replacesId).where(sql`replaces_id IS NOT NULL`),
+]);
+export const visitCharges = sqliteTable("visit_charges", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  institution: text("institution").notNull().default("SIM-KURUM-A"),
+  visitReference: text("visit_reference").notNull(),
+  serviceCode: text("service_code").notNull(),
+  serviceName: text("service_name").notNull(),
+  orderReference: text("order_reference"),
+  qty: integer("qty").notNull(),
+  priceMinor: integer("price_minor").notNull(),
+  /** Katalogda fiyatı yokken eklenen kalem: tutarı 0 değil, tanımsızdır. */
+  priced: integer("priced", { mode: "boolean" }).notNull().default(true),
+  status: text("status").notNull().default("gecerli"),
+  reason: text("reason"),
+  createdBy: text("created_by").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+}, (table) => [
+  index("visit_charges_visit").on(table.visitReference),
+  uniqueIndex("visit_charges_order").on(table.orderReference).where(sql`order_reference IS NOT NULL`),
+]);
+export const visitPayments = sqliteTable("visit_payments", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  institution: text("institution").notNull().default("SIM-KURUM-A"),
+  visitReference: text("visit_reference").notNull(),
+  receiptNo: text("receipt_no").notNull(),
+  amountMinor: integer("amount_minor").notNull(),
+  method: text("method").notNull(),
+  status: text("status").notNull().default("gecerli"),
+  reason: text("reason"),
+  cancelledBy: text("cancelled_by"),
+  createdBy: text("created_by").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+}, (table) => [
+  uniqueIndex("visit_payments_receipt").on(table.receiptNo),
+  index("visit_payments_visit").on(table.visitReference),
+]);
+/** Sonuç ve rapor sürümleri (0030): düzeltme eski sürümü silmez. */
+export const orderRevisions = sqliteTable("order_revisions", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  institution: text("institution").notNull().default("SIM-KURUM-A"),
+  orderReference: text("order_reference").notNull(),
+  revision: integer("revision").notNull(),
+  report: text("report"),
+  enteredBy: text("entered_by").notNull(),
+  enteredAt: integer("entered_at", { mode: "timestamp_ms" }).notNull(),
+  approvedBy: text("approved_by"),
+  approvedAt: integer("approved_at", { mode: "timestamp_ms" }),
+}, (table) => [uniqueIndex("order_revisions_no").on(table.orderReference, table.revision)]);
+/** İstemin gerekçeli adımları: ret, düzeltme, geri çevirme, iptal. */
+export const orderEvents = sqliteTable("order_events", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  institution: text("institution").notNull().default("SIM-KURUM-A"),
+  orderReference: text("order_reference").notNull(),
+  revision: integer("revision"),
+  step: text("step").notNull(),
+  reason: text("reason").notNull(),
+  actor: text("actor").notNull(),
+  at: integer("at", { mode: "timestamp_ms" }).notNull(),
+}, (table) => [index("order_events_order").on(table.orderReference)]);

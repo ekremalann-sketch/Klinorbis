@@ -4,14 +4,15 @@
 // getirir. Yatak, yatış sayacı ve temizlik mevcut yatak hattını (hospital-coordination) kullanır.
 //
 // Sınırlar:
-//  - Hasta yalnız kurgusal kodla (HST-SIM-001) temsil edilir; ad, kimlik, tanı, belirti veya sonuç alanı yoktur.
+//  - Hasta yalnız kurgusal kodla (HST-SIM-001) temsil edilir; bu dosyadaki adımlarda klinik içerik tutulmaz (hekim kaydı ve
+//    sonuçlar lib/clinical-file.ts içindedir ve yalnız tedavi eden ekibe açılır).
 //  - Branşı hasta/randevu belirler, önceliği ve kararları hekim girer; sistem klinik sınıflama veya öncelik üretmez.
 //  - Hedef süre ve sorumlu birim kurum ayarıdır (flow_settings). Ayar yoksa süre üretilmez.
 //  - Her yazım ziyaretin okunan sürümünü ön koşul taşır; adım, bildirim, yatak olayı ve denetim kaydı tek işlemdedir.
-import { MAIN_INSTITUTION } from "./institution";
+import { institutionOf, MAIN_INSTITUTION } from "./institution";
 import { and, desc, eq, ne, sql } from "drizzle-orm";
 import type { getDb } from "../db";
-import { appointments, flowSettings, patientVisits, processChains } from "../db/schema";
+import { appointments, flowSettings, patientVisits, processChains, visitOrders } from "../db/schema";
 import { commitAllWithAudit, isStateConflict, requireRow, type AuditEntry } from "./audit";
 import { automationStopped } from "./automation-policy";
 import { changeParts, getChainWithHops, openStepParts, type Change } from "./chain-tracker";
@@ -23,13 +24,13 @@ import { maskEmail, redactForDisplay } from "./privacy";
 import { cleanText, SecurityError, type RequestActor } from "./security";
 import { groupOf, unitExists } from "./unit-directory";
 import { COORD_SETTINGS } from "./coord-settings";
-import { DELIVERY_STEPS, DISCHARGE_STEPS, PROVISION_ERRORS, STEP_LABELS, TEST_KINDS, type StepKind } from "./visit-steps";
+import { DELIVERY_STEPS, DISCHARGE_STEPS, isOrderKind, PROVISION_ERRORS, STEP_LABELS, TEST_KINDS, type StepKind } from "./visit-steps";
 
 type Db = ReturnType<typeof getDb>;
-type Visit = typeof patientVisits.$inferSelect;
-type Chain = typeof processChains.$inferSelect;
-type Hop = Awaited<ReturnType<typeof getChainWithHops>>["hops"][number];
-type Statement = Parameters<typeof commitAllWithAudit>[1][number];
+export type Visit = typeof patientVisits.$inferSelect;
+export type Chain = typeof processChains.$inferSelect;
+export type Hop = Awaited<ReturnType<typeof getChainWithHops>>["hops"][number];
+export type Statement = Parameters<typeof commitAllWithAudit>[1][number];
 
 export const FLOW_TENANT = MAIN_INSTITUTION;
 const OPEN = ["acik", "islemde", "onay_bekliyor"];
@@ -39,17 +40,17 @@ const DEFAULT_UNIT: Partial<Record<StepKind, string>> = {
 };
 const INTAKE_UNITS = ["KBL", "RND", "DNS", "HIL", "CAG", "ACS"];
 const OVERSIGHT = ["privacy_officer", "security_officer"];
-const fail = (status: number, message: string, code: string): never => { throw new SecurityError(status, message, code); };
-const ms = (v: Date | number) => (v instanceof Date ? v.getTime() : Number(v));
+export const fail = (status: number, message: string, code: string): never => { throw new SecurityError(status, message, code); };
+export const ms = (v: Date | number) => (v instanceof Date ? v.getTime() : Number(v));
 const kindOf = (code: string) => HOSPITAL_UNITS.find((u) => u.code === code)?.kind ?? "operational";
-const inGroup = (code: string, group: string) => unitExists(code) && groupOf({ code, kind: kindOf(code) }) === group;
+export const inGroup = (code: string, group: string) => unitExists(code) && groupOf({ code, kind: kindOf(code) }) === group;
 export const clinicalUnits = () => HOSPITAL_UNITS.filter((u) => groupOf(u) === "klinik").map((u) => ({ code: u.code, name: u.name }));
 export const testUnits = () => HOSPITAL_UNITS.filter((u) => groupOf(u) === "tani").map((u) => ({ code: u.code, name: u.name }));
 
 const admin = (a: RequestActor) => a.role === "operations_manager";
 const member = (a: RequestActor, unit: string) => admin(a) || a.unitCodes.includes(unit);
-const canIntake = (a: RequestActor) => admin(a) || a.unitCodes.some((u) => INTAKE_UNITS.includes(u));
-const careClinician = (a: RequestActor, v: Visit) => a.role === "clinician" && a.unitCodes.includes(v.careUnit);
+export const canIntake = (a: RequestActor) => admin(a) || a.unitCodes.some((u) => INTAKE_UNITS.includes(u));
+export const careClinician = (a: RequestActor, v: Visit) => a.role === "clinician" && a.unitCodes.includes(v.careUnit);
 
 /** Okuma: gözetim rolleri salt okur; diğerleri yalnız bu kurumda görevliyse. */
 export async function visitReadScope(actor: RequestActor) { if (!OVERSIGHT.includes(actor.role)) await coordScope(actor, FLOW_TENANT); }
@@ -71,13 +72,13 @@ export async function atomically<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
-type Loaded = { visit: Visit; steps: { chain: Chain; hops: Hop[] }[] };
-async function loadVisit(db: Db, reference: string): Promise<Loaded> {
+export type Loaded = { visit: Visit; steps: { chain: Chain; hops: Hop[] }[] };
+export async function loadVisit(db: Db, reference: string): Promise<Loaded> {
   const [visit] = await db.select().from(patientVisits).where(eq(patientVisits.reference, reference)).limit(1);
   if (!visit) return fail(404, "Ziyaret bulunamadı.", "VISIT_NOT_FOUND");
   return { visit, steps: await stepsOf(db, [reference]).then((m) => m.get(reference) ?? []) };
 }
-async function stepsOf(db: Db, references: string[]) {
+export async function stepsOf(db: Db, references: string[]) {
   const out = new Map<string, { chain: Chain; hops: Hop[] }[]>();
   if (!references.length) return out;
   const list = JSON.stringify(references);
@@ -89,32 +90,32 @@ async function stepsOf(db: Db, references: string[]) {
   for (const chain of chains) out.set(chain.visitReference!, [...(out.get(chain.visitReference!) ?? []), { chain, hops: byChain.get(chain.reference) ?? [] }]);
   return out;
 }
-const isOpen = (c: Chain) => OPEN.includes(c.status);
-const latest = (steps: Loaded["steps"], kind: string) => steps.filter((s) => s.chain.stepKind === kind).at(-1);
+export const isOpen = (c: Chain) => OPEN.includes(c.status);
+export const latest = (steps: Loaded["steps"], kind: string) => steps.filter((s) => s.chain.stepKind === kind).at(-1);
 
-async function settingsMap(db: Db) { return new Map((await db.select().from(flowSettings)).map((r) => [r.stepKind, r])); }
-type Settings = Awaited<ReturnType<typeof settingsMap>>;
+export async function settingsMap(db: Db) { return new Map((await db.select().from(flowSettings)).map((r) => [r.stepKind, r])); }
+export type Settings = Awaited<ReturnType<typeof settingsMap>>;
 const unitFor = (settings: Settings, kind: StepKind) => settings.get(kind)?.unitCode ?? DEFAULT_UNIT[kind]!;
 
 const visitPath = (reference: string) => `/hasta-akisi?ziyaret=${reference}`;
-async function notice(db: Db, actor: RequestActor, units: string[], extra: (string | null)[], visit: Pick<Visit, "reference">, title: string, detail: string, key: string, now: Date): Promise<Statement[]> {
+export async function notice(db: Db, actor: RequestActor, units: string[], extra: (string | null)[], visit: Pick<Visit, "reference">, title: string, detail: string, key: string, now: Date, path = visitPath(visit.reference)): Promise<Statement[]> {
   const to: string[] = extra.filter((e): e is string => !!e);
   for (const unit of units) {
     const own = await coordUnitRecipients(FLOW_TENANT, unit);
     to.push(...(own.length ? own : await coordAdminRecipients(FLOW_TENANT)));
   }
-  return notificationStatements(db, [...new Set(to)].filter((e) => e !== actor.email), { kind: "task", title, detail, path: visitPath(visit.reference), key }, now);
+  return notificationStatements(db, [...new Set(to)].filter((e) => e !== actor.email), { kind: "task", title, detail, path, key }, now);
 }
 
 /** Ziyaretin okunan sürümü hâlâ geçerliyse yazılır; her adım sürümü artırır, böylece aynı ziyarette iki işlem üst üste binmez. */
-function visitWrite(db: Db, visit: Visit, now: Date, set: Partial<Visit> = {}): Statement[] {
+export function visitWrite(db: Db, visit: Visit, now: Date, set: Partial<Visit> = {}): Statement[] {
   return [
     ...requireRow(db, sql`SELECT 1 FROM patient_visits WHERE reference=${visit.reference} AND version=${visit.version} AND status='acik'`),
     db.update(patientVisits).set({ ...set, version: visit.version + 1, updatedAt: now }).where(eq(patientVisits.reference, visit.reference)),
   ];
 }
-type Work = { statements: Statement[]; audits: AuditEntry[] };
-const work = (): Work => ({ statements: [], audits: [] });
+export type Work = { statements: Statement[]; audits: AuditEntry[] };
+export const work = (): Work => ({ statements: [], audits: [] });
 async function open(db: Db, actor: RequestActor, w: Work, settings: Settings, visit: Visit, kind: StepKind, toUnit: string, now: Date, options: { from?: string; type?: string; priority?: string | null; location?: string | null; reason?: string } = {}) {
   const from = options.from ?? visit.careUnit;
   const title = `${STEP_LABELS[kind]} · ${visit.patientCode}`;
@@ -124,7 +125,7 @@ async function open(db: Db, actor: RequestActor, w: Work, settings: Settings, vi
   w.audits.push(part.audit);
   return part.reference;
 }
-function change(db: Db, actor: RequestActor, w: Work, step: { chain: Chain; hops: Hop[] }, now: Date, set: Change["set"], hop: { action: Change["hop"]["action"]; reason: string; receivedBy?: string | null; decision?: string | null }, auditAction: string, detail = "") {
+export function change(db: Db, actor: RequestActor, w: Work, step: { chain: Chain; hops: Hop[] }, now: Date, set: Change["set"], hop: { action: Change["hop"]["action"]; reason: string; receivedBy?: string | null; decision?: string | null }, auditAction: string, detail = "") {
   const part = changeParts(db, actor, { chain: step.chain, hops: step.hops, now, set, hop: { action: hop.action, toUnitCode: step.chain.currentUnitCode, givenBy: actor.email, receivedBy: hop.receivedBy ?? null, decision: hop.decision ?? null, reason: hop.reason }, audit: { action: auditAction, detail: `step:${step.chain.stepKind}; visit:${step.chain.visitReference}${detail ? `; ${detail}` : ""}` } });
   w.statements.push(...part.statements);
   w.audits.push(part.audit);
@@ -135,14 +136,16 @@ const closeStep = (db: Db, actor: RequestActor, w: Work, step: { chain: Chain; h
 /** Birimin geri çevirdiği adım; kararın geri alınmasıyla iptal edilen adım bu gruba girmez. */
 const refused = (s: { chain: Chain; hops: Hop[] }) => s.chain.status === "reddedildi" && s.hops.at(-1)?.decision === "rejected";
 /** Taburcu kararı verildiyse ve bekleyen/reddedilmiş adım kalmadıysa çıkış adımı açılır. */
-async function openExitIfReady(db: Db, actor: RequestActor, w: Work, settings: Settings, visit: Visit, steps: Loaded["steps"], closing: string[], opening: number, now: Date) {
+export async function openExitIfReady(db: Db, actor: RequestActor, w: Work, settings: Settings, visit: Visit, steps: Loaded["steps"], closing: string[], opening: number, now: Date) {
   if (!visit.dischargeDecidedAt || opening) return;
-  if (steps.some((s) => isOpen(s.chain) && !closing.includes(s.chain.reference))) return;
+  // Numunesi laboratuvara ulaşan veya çekimi biten istem hastayı bekletmez; sonucu sonradan çıkabilir.
+  const holds = (c: Chain) => isOpen(c) && !(["lab", "goruntuleme"].includes(c.stepKind!) && c.status === "islemde");
+  if (steps.some((s) => holds(s.chain) && !closing.includes(s.chain.reference))) return;
   if (DISCHARGE_STEPS.some((k) => { const last = latest(steps, k); return !!last && refused(last) && !closing.includes(last.chain.reference); })) return;
   await open(db, actor, w, settings, visit, "cikis", visit.careUnit, now, { reason: "Taburcu adımları bitti; fiziksel çıkış doğrulanacak.", location: visit.bedId ?? unitLabelOf(visit.careUnit) });
 }
 
-const localDay = (now: Date) => new Date(now.getTime() + 3 * 3_600_000).toISOString().slice(0, 10);
+export const localDay = (now: Date) => new Date(now.getTime() + 3 * 3_600_000).toISOString().slice(0, 10);
 const makeRef = (now: Date) => `ZYR-${localDay(now).replaceAll("-", "")}-${crypto.randomUUID().replaceAll("-", "").slice(0, 6).toUpperCase()}`;
 async function nextQueueNo(db: Db, unit: string, day: string) {
   const [row] = await db.select({ n: sql<number>`COALESCE(MAX(queue_no),0)` }).from(patientVisits).where(and(eq(patientVisits.branchUnit, unit), eq(patientVisits.queueDay, day)));
@@ -178,7 +181,7 @@ export async function openVisit(db: Db, actor: RequestActor, input: Record<strin
     if (appointmentRef) { const [used] = await db.select({ reference: patientVisits.reference }).from(patientVisits).where(sql`appointment_ref=${appointmentRef} AND status<>'iptal'`).limit(1); if (used) fail(409, `Bu randevuyla zaten ziyaret açılmış (${used.reference}).`, "APPOINTMENT_USED"); }
     const now = new Date(), day = localDay(now), settings = await settingsMap(db);
     const visit: Visit = { reference: makeRef(now), patientCode, entry, appointmentRef, branchUnit: branch, careUnit: branch, bedId: null, queueDay: day, queueNo: await nextQueueNo(db, branch, day), provision, status: "acik",
-      dischargeDecidedAt: null, dischargeDecidedBy: null, outcome: null, openedBy: actor.email, openedAt: now, closedAt: null, updatedAt: now, version: 1 };
+      dischargeDecidedAt: null, dischargeDecidedBy: null, outcome: null, openedBy: actor.email, openedAt: now, closedAt: null, updatedAt: now, version: 1, institution: institutionOf(actor), calledAt: null, calledRoom: null };
     const w = work();
     if (appointmentRef) w.statements.push(...requireRow(db, sql`SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM patient_visits WHERE appointment_ref=${appointmentRef} AND status<>'iptal')`));
     w.statements.push(db.insert(patientVisits).values(visit));
@@ -214,6 +217,7 @@ async function loadStep(db: Db, actor: RequestActor, chainReference: string) {
   if (!row?.visit) return fail(404, "Adım bulunamadı.", "STEP_NOT_FOUND");
   const loaded = await loadVisit(db, row.visit);
   const step = loaded.steps.find((s) => s.chain.reference === chainReference)!;
+  if (isOrderKind(step.chain.stepKind)) fail(409, "Bu istem kendi iş listesinden (laboratuvar, görüntüleme, konsültasyon) yürütülür.", "ORDER_STEP");
   if (!member(actor, step.chain.currentUnitCode)) fail(403, "Bu adım başka birimin sorumluluğunda.", "UNIT_ACCESS_DENIED");
   if (loaded.visit.status !== "acik" || !isOpen(step.chain)) fail(409, "Bu adım zaten kapanmış.", "STEP_CLOSED");
   return { ...loaded, step, kind: step.chain.stepKind as StepKind };
@@ -241,6 +245,22 @@ export async function acceptStep(db: Db, actor: RequestActor, chainReference: st
     }
     await commitAllWithAudit(db, w.statements, w.audits);
     return { reference: visit.reference };
+  });
+}
+
+/** Sıradaki hastayı odaya çağırır; sıra ekranı ve bekleme takibi bu kaydı kullanır. */
+export async function callPatient(db: Db, actor: RequestActor, chainReference: string, input: Record<string, unknown>) {
+  await flowWriteScope(db, actor);
+  const room = cleanText(input.room, "Oda", 1, 20);
+  if (!/^[\p{L}\d .\-/]+$/u.test(room)) fail(422, "Oda adında yalnız harf ve rakam kullanın.", "INVALID_ROOM");
+  return atomically(async () => {
+    const { visit, step, kind } = await loadStep(db, actor, chainReference);
+    if (kind !== "poliklinik" || step.chain.status !== "acik") fail(409, "Yalnız sırada bekleyen hasta çağrılır.", "CALL_STATE");
+    const now = new Date(), w = work();
+    w.statements.push(...visitWrite(db, visit, now, { calledAt: now, calledRoom: room }));
+    w.audits.push({ actor: actor.email, action: "visit.call", resource: visit.reference, detail: `queue:${visit.queueNo}; room:${room}` });
+    await commitAllWithAudit(db, w.statements, w.audits);
+    return { reference: visit.reference, queueNo: visit.queueNo };
   });
 }
 
@@ -344,7 +364,7 @@ export async function requestTest(db: Db, actor: RequestActor, reference: string
   });
 }
 
-const raw = (statement: string, ...args: unknown[]) => (globalThis as typeof globalThis & { __KLINORBIS_DB?: D1Database }).__KLINORBIS_DB!.prepare(statement).bind(...args);
+export const raw = (statement: string, ...args: unknown[]) => (globalThis as typeof globalThis & { __KLINORBIS_DB?: D1Database }).__KLINORBIS_DB!.prepare(statement).bind(...args);
 const coordLog = (actor: RequestActor, action: string, resource: string, now: Date) => raw("INSERT INTO simops_log(tenant,actor,action,resource,at) VALUES(?,?,?,?,?)", FLOW_TENANT, actor.email, action, resource, now.getTime());
 async function openAdmission(patient: string) { return raw("SELECT id,version FROM simops_admissions WHERE tenant=? AND patient=? AND placed_at IS NULL LIMIT 1", FLOW_TENANT, patient).first<{ id: string; version: number }>(); }
 async function admissionClose(actor: RequestActor, visit: Visit, now: Date): Promise<Statement[]> {
@@ -478,10 +498,16 @@ export async function cancelVisit(db: Db, actor: RequestActor, reference: string
     const { visit, steps } = await loadVisit(db, reference);
     if (!canCancel(actor, visit)) fail(visit.status === "acik" && !visit.bedId && !visit.dischargeDecidedAt ? 403 : 409, "Bu ziyaret iptal edilemez; yatakta olan veya taburcu kararı verilen hasta için çıkış akışı kullanılır.", "CANCEL_STATE");
     if (await openAdmission(visit.patientCode)) fail(409, "Sonuçlanmamış yatış kararı var; önce hekim geri almalı.", "ADMISSION_OPEN");
+    // Para veya yapılmış hizmet askıda kalmasın: önce vezne tahsilatı iade eder ve kalemi iptal eder.
+    const [cash] = await db.all<{ paid: number; done: number }>(sql`SELECT (SELECT COUNT(*) FROM visit_payments WHERE visit_reference=${reference} AND status='gecerli') paid,(SELECT COUNT(*) FROM visit_charges WHERE visit_reference=${reference} AND status='gecerli') done`);
+    if (Number(cash.paid)) fail(409, "Bu ziyarette geçerli tahsilat var. Önce vezne tahsilatı iptal edip parayı iade etmeli.", "PAYMENT_EXISTS");
+    if (Number(cash.done)) fail(409, "Bu ziyarette yapılmış hizmet var. Hasta ayrıldıysa çıkış kararı verilir; kalem yanlışsa önce vezne iptal eder.", "SERVICE_EXISTS");
     const now = new Date(), w = work();
-    w.statements.push(...visitWrite(db, visit, now, { status: "iptal", closedAt: now, outcome: "ayrildi" }));
+    w.statements.push(...requireRow(db, sql`SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM visit_payments WHERE visit_reference=${reference} AND status='gecerli') AND NOT EXISTS (SELECT 1 FROM visit_charges WHERE visit_reference=${reference} AND status='gecerli')`));
+    w.statements.push(...visitWrite(db, visit, now, { status: "iptal", closedAt: now, outcome: input.noShow === true ? "gelmedi" : "ayrildi" }));
+    w.statements.push(db.update(visitOrders).set({ status: "iptal", reason, closedAt: now, updatedAt: now, version: sql`version+1` }).where(sql`visit_reference=${reference} AND status NOT IN ('onaylandi','cevaplandi','yapildi','iptal')`));
     for (const s of steps.filter((x) => isOpen(x.chain))) {
-      change(db, actor, w, s, now, { status: "reddedildi", closedAt: now, currentOwner: null }, { action: "reddedildi", reason, decision: "cancelled" }, "chain.reject");
+      change(db, actor, w, s, now, { status: "reddedildi", closedAt: now, currentOwner: null }, { action: "reddedildi", reason: isOrderKind(s.chain.stepKind) ? "Ziyaret iptal edildi." : reason, decision: "cancelled" }, "chain.reject");
       if (s.chain.currentOwner) w.statements.push(...await notice(db, actor, [], [s.chain.currentOwner], visit, "Ziyaret iptal edildi", `${visit.patientCode} · ${reason}`, `flow:${s.chain.reference}:iptal`, now));
     }
     w.audits.push({ actor: actor.email, action: "visit.cancel", resource: visit.reference, detail: reason });
@@ -507,17 +533,18 @@ export async function saveFlowSetting(db: Db, actor: RequestActor, input: Record
 }
 
 // ---- Görünüm -----------------------------------------------------------------------------------------------------
-function visibleVisits(actor: RequestActor) {
-  if (actor.canSeeAllUnits || actor.unitCodes.includes("KBL")) return sql`1=1`;
+export function visibleVisits(actor: RequestActor) {
+  if (actor.canSeeAllUnits || actor.unitCodes.includes("KBL")) return sql`patient_visits.institution=${institutionOf(actor)}`;
   const units = sql`(SELECT value FROM json_each(${JSON.stringify(actor.unitCodes)}))`;
-  return sql`(patient_visits.opened_by=${actor.email} OR patient_visits.care_unit IN ${units} OR patient_visits.branch_unit IN ${units}
+  return sql`patient_visits.institution=${institutionOf(actor)} AND (patient_visits.opened_by=${actor.email} OR patient_visits.care_unit IN ${units} OR patient_visits.branch_unit IN ${units}
+    OR ('VZN' IN ${units} AND EXISTS (SELECT 1 FROM visit_charges vc WHERE vc.visit_reference=patient_visits.reference))
     OR EXISTS (SELECT 1 FROM process_chains c JOIN process_chain_hops h ON h.chain_reference=c.reference WHERE c.visit_reference=patient_visits.reference AND (h.to_unit_code IN ${units} OR h.from_unit_code IN ${units})))`;
 }
-const fullView = (actor: RequestActor, v: Visit) => actor.canSeeAllUnits || actor.unitCodes.includes("KBL") || v.openedBy === actor.email || actor.unitCodes.includes(v.careUnit) || actor.unitCodes.includes(v.branchUnit);
+export const fullView = (actor: RequestActor, v: Visit) => actor.canSeeAllUnits || actor.unitCodes.includes("KBL") || v.openedBy === actor.email || actor.unitCodes.includes(v.careUnit) || actor.unitCodes.includes(v.branchUnit);
 const touches = (actor: RequestActor, s: { chain: Chain; hops: Hop[] }) => actor.unitCodes.includes(s.chain.currentUnitCode) || s.hops.some((h) => actor.unitCodes.includes(h.toUnitCode ?? ""));
 
 function stepView(actor: RequestActor, visit: Visit, steps: Loaded["steps"], s: { chain: Chain; hops: Hop[] }, now: number) {
-  const c = s.chain, kind = c.stepKind as StepKind, mine = c.currentOwner === actor.email, writer = !OVERSIGHT.includes(actor.role) && member(actor, c.currentUnitCode) && visit.status === "acik";
+  const c = s.chain, kind = c.stepKind as StepKind, mine = c.currentOwner === actor.email, writer = !OVERSIGHT.includes(actor.role) && !isOrderKind(kind) && member(actor, c.currentUnitCode) && visit.status === "acik";
   const due = c.slaDueAt ? ms(c.slaDueAt) : null, end = c.closedAt ? ms(c.closedAt) : now, start = ms(c.createdAt);
   const accepted = s.hops.find((h) => h.action === "kabul_edildi");
   return {
@@ -531,7 +558,7 @@ function stepView(actor: RequestActor, visit: Visit, steps: Loaded["steps"], s: 
 }
 export type StepView = ReturnType<typeof stepView>;
 
-const HOP_TEXT: Record<string, string> = { yonlendirildi: "Birime iletildi", kabul_edildi: "Kabul edildi", tamamlandi: "Tamamlandı", reddedildi: "Geri çevrildi / iptal", aktarildi: "Aktarıldı" };
+const HOP_TEXT: Record<string, string> = { ilerledi: "İşlem kaydı", yonlendirildi: "Birime iletildi", kabul_edildi: "Kabul edildi", tamamlandi: "Tamamlandı", reddedildi: "Geri çevrildi / iptal", aktarildi: "Aktarıldı" };
 export const PROVISION_TEXT: Record<string, string> = { bekliyor: "Bekliyor", alindi: "Alındı", gerekmiyor: "Gerekmiyor", hata: "Sorunlu · provizyon biriminde", reddedildi: "Reddedildi" };
 
 async function timeline(visit: Visit, steps: Loaded["steps"]) {
@@ -580,7 +607,7 @@ export async function visitBoard(db: Db, actor: RequestActor, options: { referen
   const more = extra.length ? await db.select().from(patientVisits).where(sql`reference IN (SELECT value FROM json_each(${JSON.stringify(extra)}))`) : [];
   const moreSteps = await stepsOf(db, more.map((v) => v.reference));
   const all = [...visits.map((v) => ({ v, s: byVisit.get(v.reference) ?? [] })), ...more.map((v) => ({ v, s: moreSteps.get(v.reference) ?? [] }))];
-  const steps = all.flatMap(({ v, s }) => v.status !== "acik" ? [] : s.filter((x) => isOpen(x.chain) && member(actor, x.chain.currentUnitCode)).map((x) => ({ ...stepView(actor, v, s, x, now), queueNo: x.chain.stepKind === "poliklinik" ? v.queueNo : null })))
+  const steps = all.flatMap(({ v, s }) => v.status !== "acik" ? [] : s.filter((x) => isOpen(x.chain) && !isOrderKind(x.chain.stepKind) && member(actor, x.chain.currentUnitCode)).map((x) => ({ ...stepView(actor, v, s, x, now), queueNo: x.chain.stepKind === "poliklinik" ? v.queueNo : null })))
     // Sıra: hekimin girdiği "Acil" işaretli tetkikler önce, sonra kayıt/iletilme zamanı. Sistem öncelik üretmez.
     .sort((a, b) => Number(b.priority === "Acil") - Number(a.priority === "Acil") || a.createdAt - b.createdAt);
 

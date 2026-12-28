@@ -1,5 +1,5 @@
 import { getDb } from "../../../db";
-import { acceptStep, cancelAdmission, cancelVisit, decideAdmission, decideDischarge, finishStep, openVisit, rejectStep, requestTest, rerouteVisit, retryStep, saveFlowSetting, undoDischarge, visitBoard } from "../../../lib/patient-visits";
+import { acceptStep, callPatient, cancelAdmission, cancelVisit, decideAdmission, decideDischarge, finishStep, openVisit, rejectStep, requestTest, rerouteVisit, retryStep, saveFlowSetting, undoDischarge, visitBoard } from "../../../lib/patient-visits";
 import { assertBrowserMutation, assertJsonRequest, enforceRateLimit, requireActor, requireOperationalWriter, SecurityError, securityResponse } from "../../../lib/security";
 
 export const dynamic = "force-dynamic";
@@ -28,7 +28,7 @@ export async function POST(request: Request) {
     const reference = String(b.reference ?? "");
     const handlers: Record<string, () => Promise<unknown>> = {
       open: () => openVisit(db, actor, b), reroute: () => rerouteVisit(db, actor, reference, b), cancel: () => cancelVisit(db, actor, reference, b),
-      accept: () => acceptStep(db, actor, reference, b), reject: () => rejectStep(db, actor, reference, b), finish: () => finishStep(db, actor, reference, b), retry: () => retryStep(db, actor, reference),
+      call: () => callPatient(db, actor, reference, b), accept: () => acceptStep(db, actor, reference, b), reject: () => rejectStep(db, actor, reference, b), finish: () => finishStep(db, actor, reference, b), retry: () => retryStep(db, actor, reference),
       test: () => requestTest(db, actor, reference, b), admit: () => decideAdmission(db, actor, reference, b), "admit.cancel": () => cancelAdmission(db, actor, reference, b),
       discharge: () => decideDischarge(db, actor, reference, b), "discharge.undo": () => undoDischarge(db, actor, reference, b), setting: () => saveFlowSetting(db, actor, b),
     };
