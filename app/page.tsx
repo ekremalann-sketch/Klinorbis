@@ -47,5 +47,5 @@ function LabView() {
 }
 function StatsView() {
   const days = [44, 52, 49, 57, 61, 18, 16, 47, 55, 58];
-  return <Frame title="Günlük başvuru" side="Sentetik veri"><svg viewBox="0 0 420 150" role="img" aria-label="On günlük sentetik başvuru sayıları grafiği"><line x1="0" x2="420" y1="128" y2="128" />{days.map((d, i) => <g key={i}><rect x={i * 42 + 9} y={128 - d * 1.7} width="24" height={d * 1.7} rx="3" /><text x={i * 42 + 21} y={122 - d * 1.7} textAnchor="middle">{d}</text><text x={i * 42 + 21} y="144" textAnchor="middle">{15 + i}.12</text></g>)}</svg></Frame>;
+  return <Frame title="Günlük başvuru" side="Sentetik veri"><svg viewBox="0 0 420 150" role="img" aria-label="On günlük sentetik başvuru sayıları grafiği"><line x1="0" x2="420" y1="128" y2="128" />{days.map((d, i) => <g key={i}><rect x={i * 42 + 9} y={128 - d * 1.7} width="24" height={d * 1.7} rx="3" /><text x={i * 42 + 21} y={122 - d * 1.7} textAnchor="middle">{d}</text><text x={i * 42 + 21} y="144" textAnchor="middle">{14 + i}.12</text></g>)}</svg></Frame>;
 }

@@ -29,7 +29,12 @@ export function FileView({ reference, initial = "ozet", onTab, showLink }: { ref
   const refresh = async () => { await Promise.all([file.reload(), flow.reload()]); window.dispatchEvent(new Event("klinorbis:refresh")); };
   const done = (message: string) => { setReceipt(message); setError(""); void refresh(); };
   const send: Send = async (url, body, message) => { await api(url, body); setReceipt(message); setError(""); await refresh(); };
-  const run = async (url: string, body: Record<string, unknown>, message: string) => { if (busy) return; setBusy(true); try { await send(url, body, message); } catch (e) { setError(e instanceof Error ? e.message : "İşlem tamamlanamadı."); await refresh(); } finally { setBusy(false); } };
+  const run = async (url: string, body: Record<string, unknown>, message: string) => { if (busy) return; setBusy(true); try { await send(url, body, message); } catch (e) {
+    // Hazır yatak yoksa kişi uyarıyı görür ve gerekçe yazarak kabul edebilir.
+    const step = (e as { code?: string }).code === "NO_READY_BED" ? d?.steps.find((s) => s.reference === body.reference) : undefined;
+    if (step) setDialog({ kind: "noBed", step }); else setError(e instanceof Error ? e.message : "İşlem tamamlanamadı.");
+    await refresh();
+  } finally { setBusy(false); } };
   if (!f || !d) return <StateBox live={!f ? file : flow}><Empty>Ziyaret açılamadı.</Empty></StateBox>;
 
   const pick = (next: TabKey) => { setTab(next); onTab?.(next); };

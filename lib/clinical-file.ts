@@ -389,14 +389,14 @@ export async function saveService(db: Db, actor: RequestActor, input: Record<str
 }
 
 // ---- Görünümler --------------------------------------------------------------------------------------------------
-/** Kişi yerine ekranda görünen ad: hesabın görev etiketi; hesabı olmayan eğitim kaydı e-postanın maskeli hâliyle görünür. */
+/** Kişi yerine ekranda görünen ad: hesabın görev etiketi; hesabı olmayan eğitim kaydı birim kodu ve sırayla (Hekim DHL-1) görünür. */
 async function labeler(db: Db) {
   const rows = await db.select({ email: staffAccounts.email, label: staffAccounts.displayLabel }).from(staffAccounts);
   const map = new Map(rows.map((r) => [r.email, r.label]));
   return (email: string | null | undefined) => {
     if (!email) return null;
     const training = /^egitim\.([a-z]+)\.(\d)@/.exec(email);
-    return map.get(email) ?? (training ? `${unitLabelOf(training[1].toUpperCase())} · görevli ${training[2]}` : maskEmail(email));
+    return map.get(email) ?? (training ? `${inGroup(training[1].toUpperCase(), "klinik") ? "Hekim" : "Görevli"} ${training[1].toUpperCase()}-${training[2]}` : maskEmail(email));
   };
 }
 type Label = Awaited<ReturnType<typeof labeler>>;

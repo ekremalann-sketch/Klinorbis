@@ -49,3 +49,4 @@
 }
 @media (min-width: 1080px) { .lp-hero { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); } }
 @media (max-width: 899px) { .lp-hero { padding-top: 36px; padding-bottom: 40px; } .lp-section { padding-block: 40px; } }
+.lp h1, .lp h2, .lp h3 { font-weight: 700; }

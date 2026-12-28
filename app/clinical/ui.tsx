@@ -37,8 +37,8 @@ export function Empty({ children }: { children: ReactNode }) { return <p classNa
 export function PatientLink({ reference, code, tab }: { reference: string; code: string; tab?: string }) { return <Link className="hx-code" href={fileHref(reference, tab)}>{code}</Link>; }
 
 /** Dikey sütun grafiği. Etiketler seyrek yazılır; her sütunun üzerinde değeri başlık olarak durur. */
-export function Columns({ data, label, height = 132, every = 1 }: { data: { key: string; value: number; hint?: string; mark?: boolean }[]; label: string; height?: number; every?: number }) {
-  const max = Math.max(1, ...data.map((d) => d.value)), W = 640, top = 18, base = height - 22, slot = W / Math.max(1, data.length), bar = Math.min(26, slot - 3), peak = data.findIndex((d) => d.value === max && max > 0);
+export function Columns({ data, label, height = 132, every = 1, width = 640 }: { data: { key: string; value: number; hint?: string; mark?: boolean }[]; label: string; height?: number; every?: number; width?: number }) {
+  const max = Math.max(1, ...data.map((d) => d.value)), W = width, top = 18, base = height - 22, slot = W / Math.max(1, data.length), bar = Math.min(26, slot - 3), peak = data.findIndex((d) => d.value === max && max > 0);
   if (!data.some((d) => d.value)) return <Empty>Veri yok.</Empty>;
   return <svg className="hx-chart" viewBox={`0 0 ${W} ${height}`} role="img" aria-label={`${label}. En yüksek: ${data[peak]?.key} ${max}.`}>
     {[0.5, 1].map((f) => <line key={f} className="hx-grid" x1={0} x2={W} y1={base - (base - top) * f} y2={base - (base - top) * f} />)}

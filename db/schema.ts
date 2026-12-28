@@ -735,7 +735,6 @@ export const emergencyCodes = sqliteTable("emergency_codes", {
   location: text("location").notNull(),
   drill: integer("drill").notNull().default(0),
   calledBy: text("called_by").notNull(),
-  institution: text("institution").notNull().default("SIM-KURUM-A"),
   calledAt: integer("called_at").notNull(),
   ackedBy: text("acked_by"),
   ackedAt: integer("acked_at"),
