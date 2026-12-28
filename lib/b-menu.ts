@@ -132,7 +132,7 @@ function fullMenu(actor: MenuActor): AppMenuItem[] {
   if (admin || clinical) { add(GROUP.care, "poliklinik", "Poliklinik", "/poliklinik"); }
   if (admin) { add(GROUP.care, "laboratuvar", "Laboratuvar", "/laboratuvar"); add(GROUP.care, "goruntuleme", "Görüntüleme", "/goruntuleme"); }
   if (admin || clinical) { add(GROUP.care, "konsultasyon", "Konsültasyon ve işlem", "/konsultasyon"); if (clinical) add(GROUP.care, "laboratuvar", "Numune ve sonuçlar", "/laboratuvar"); }
-  if (admin || (!lab && !imaging && usesFlow(units))) add(GROUP.care, "hasta-akisi", "Yatış ve çıkış adımları", "/hasta-akisi");
+  if (admin || desk) add(GROUP.care, "hasta-akisi", "Yatış ve çıkış adımları", "/hasta-akisi");
   if (admin) add(GROUP.care, "vezne", "Vezne", "/vezne");
   if (manager) add(GROUP.mine, "birimim", "Birimim", "/birimim");
   if (!manager && (job === "temizlik" || cleaning)) add(GROUP.mine, "temizlik", "Temizlik işlerim", "/temizlik");
@@ -149,6 +149,7 @@ function fullMenu(actor: MenuActor): AppMenuItem[] {
   else if (manager && (lab || imaging)) add(GROUP.stats, "analiz", "Tetkik istatistikleri", "/analiz");
   if (admin || manager) add(GROUP.stats, "raporlar", "Operasyon raporları", "/reports");
   if (admin) add(GROUP.support, "komuta", "Operasyon merkezi", "/merkez");
+  if (usesFlow(units)) add(GROUP.support, "hasta-akisi", "Yatış ve çıkış adımları", "/hasta-akisi");
   if (admin || (usesBeds(units) && job !== "temizlik")) {
     add(GROUP.support, "yatak", "Yatak panosu", "/yatak");
     if (admin || !cleaning || units.length > 1) add(GROUP.support, "transfer", "Transfer talepleri", "/capacity");

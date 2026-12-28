@@ -33,8 +33,14 @@ export function useLive<T>(url: string | null, everyMs = 20_000): LiveState<T> {
   // forUrl: verinin hangi adrese ait olduğu. Adres değişince (ör. başka birim seçildi) eski veri gösterilmez.
   const [state, setState] = useState<Omit<LiveState<T>, "reload"> & { forUrl: string | null }>({ data: null, status: "loading", error: "", stale: false, updatedAt: null, forUrl: null });
   const inFlight = useRef<string | null>(null);
-  const reload = useCallback(async () => {
-    if (!url || inFlight.current === url) return;
+  // Yazmadan önce başlamış bir okuma sürerken gelen yenileme isteği atlanmaz; okuma bitince bir kez daha okunur.
+  const again = useRef<{ url: string; done: Promise<void>; resolve: () => void } | null>(null);
+  const reload = useCallback(async function run(): Promise<void> {
+    if (!url) return;
+    if (inFlight.current === url) {
+      if (again.current?.url !== url) { let resolve = () => {}; const done = new Promise<void>((r) => { resolve = r; }); again.current = { url, done, resolve }; }
+      return again.current.done;
+    }
     inFlight.current = url;
     try {
       const data = await api<T>(url);
@@ -44,7 +50,11 @@ export function useLive<T>(url: string | null, everyMs = 20_000): LiveState<T> {
       setState((prev) => e.status === 401 || e.status === 403
         ? { data: null, status: "denied", error: e.message, stale: false, updatedAt: prev.updatedAt, forUrl: url }
         : prev.data && prev.forUrl === url ? { ...prev, stale: true, error: e.message } : { data: null, status: "error", error: e.message, stale: false, updatedAt: null, forUrl: url });
-    } finally { if (inFlight.current === url) inFlight.current = null; }
+    } finally {
+      if (inFlight.current === url) inFlight.current = null;
+      const waiting = again.current;
+      if (waiting?.url === url) { again.current = null; void run().then(waiting.resolve); }
+    }
   }, [url]);
   useEffect(() => {
     const first = window.setTimeout(() => void reload(), 0);
@@ -85,7 +95,7 @@ export function FormDialog({ open, title, description, submitLabel, danger, onCl
   useEffect(() => {
     const d = ref.current;
     if (!d) return;
-    if (open && !d.open) { setError(""); d.showModal(); window.setTimeout(() => (d.querySelector("input:not([type=hidden]),select,textarea,button[data-autofocus]") as HTMLElement | null)?.focus(), 0); }
+    if (open && !d.open) { setError(""); d.showModal(); window.setTimeout(() => (d.querySelector<HTMLElement>("[data-autofocus]") ?? d.querySelector<HTMLElement>("input:not([type=hidden]),select,textarea"))?.focus(), 0); }
     if (!open && d.open) d.close();
   }, [open]);
   return (
